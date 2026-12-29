@@ -1,0 +1,931 @@
+**My recommendation is Phase 5: Sales Intelligence & Field Performance Dashboard, using Apache ECharts.** However, Phase 5 must not bypass the outstanding Phase 4.1 release gates. Keep production release blocked until the Firestore emulator, reviewed production rules, backup/restore drill and physical-device pilot are completed.
+
+### **Open-source tool selected: Apache ECharts**
+
+[Download Themes - Apache ECharts](https://images.openai.com/static-rsc-4/yn82eCiOH5Coji1FtMbOIvocujO-8MZMrCJ5Jl8J3o2TQEYq9aS1iogyZq4PyD5tUbRRi0MPXjonJ658knkW1U2bMJ_IXdbwwTifoUdqOdG4K0tUjFatMntpQkRsKy9ckdLo0fZcKXiXGlAh0493L5s44GWUTlU1RK3XUxPYUA0?purpose=inline)
+
+**Apache ECharts**
+
+Apache License 2.0
+
+Research check: version 6.1.0 listed by the project and npm.
+
+[GitHub](https://github.com/apache/echarts?utm_source=chatgpt.com) · [Official handbook](https://echarts.apache.org/handbook/?utm_source=chatgpt.com)
+
+I recommend using it for a focused admin analytics dashboard—not embedding a separate business intelligence platform. ECharts supports interactive charts, data zoom, click events and accessibility descriptions. Its modular imports let the app include only the chart components it needs.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://echarts.apache.org\&sz=32)
+
+echarts.apache.org+4
+
+
+
+The four most useful views are daily sales trends, salesman comparisons, visit completion and payment breakdown. All should be calculated from the existing Firestore records and your paginated query logic.
+
+The prompt below keeps the new feature focused: turn the existing Daily Closeout data into a genuinely useful management dashboard, without introducing a new backend, paid analytics platform or unnecessary infrastructure.
+
+
+
+# KARAVALI FIELD — PHASE 5
+
+## Sales Intelligence, Business Analytics & Field Performance
+
+### 1. Project context
+
+Continue the existing Karavali Field application.
+
+**Brand:** Karavali Field\
+**Tagline:** Every galli. Every rupee.\
+**Identity:** Bengaluru-inspired field-sales management platform.
+
+Completed milestones:
+
+- Phase 1: Authentication, user roles, shops and GPS.
+- Phase 2: Route management and salesman field visits.
+- Phase 3: Sales records, audit history, Sheet register and Excel exports.
+- Phase 3.1: Bengaluru map coverage, map search, coverage layers and optional routing.
+- Phase 4: Security hardening, offline queue, synchronization and Daily Closeout.
+- Phase 4.1: Release-gate configuration, Firestore emulator preparation, pagination improvements and recovery documentation.
+
+Your objective is to introduce a new **Sales Intelligence and Field Performance Dashboard**.
+
+Do not rebuild the existing application.
+
+Do not replace working components.
+
+Do not remove any existing Phase 1–4.1 functionality.
+
+The objective is to make the existing sales, shop, visit and route information more useful to administrators through accurate, interactive analytics.
+
+---
+
+# 2. Mandatory release gate
+
+The current project has the verdict:
+
+**NOT READY FOR PRODUCTION RELEASE.**
+
+The following are still outstanding:
+
+1. Run Firestore emulator tests on a Java-equipped machine.
+2. Review and publish the correct Firestore rules to `karavali-feild`.
+3. Independently verify the rules in Firebase Console.
+4. Perform the backup and restore drill.
+5. Complete the 19 physical-device pilot scenarios.
+6. Verify security headers on the actual production domain.
+
+### Rules for Phase 5 development
+
+Before changing code:
+
+- Inspect `PHASE_4_1_TEST_REPORT.md`.
+- Inspect `FIREBASE_RELEASE_CHECKLIST.md`.
+- Inspect `FIELD_PILOT_RUNBOOK.md`.
+- Inspect `DATA_RECOVERY_RUNBOOK.md`.
+- Verify which release gates have actual completion evidence.
+
+Do not mark any manual task complete based on an earlier report.
+
+If a release gate remains outstanding:
+
+- Do not deploy anything.
+- Do not alter production Firebase resources.
+- Do not import analytics sample data into production.
+- Do not expose the new analytics dashboard to real users.
+- If Git is available, create an isolated Phase 5 development branch.
+- If a separate branch is unavailable, complete the audit and design first, then wait for the release gate before modifying the main application.
+
+You may develop Phase 5 locally against sample data or an isolated emulator.
+
+Do not treat Phase 5 implementation as permission to publish the application.
+
+---
+
+# 3. First task — inspect before implementing
+
+Inspect the complete current project.
+
+Read:
+
+- `package.json`
+- `src/App.tsx`
+- `src/components/DailyCloseoutView.tsx`
+- `src/components/SheetView.tsx`
+- `src/utils/sales.ts`
+- `src/utils/pagination.ts`
+- `src/utils/offlineQueue.ts`
+- `src/firebase.ts`
+- `firestore.rules`
+- `firestore.indexes.json`
+- `src/i18n/translations.ts`
+- Current dashboard and navigation components.
+- Existing Firestore queries and aggregation helpers.
+- Existing tests.
+- Phase 4 and Phase 4.1 reports.
+
+Inspect the current data schema.
+
+Determine exactly which fields exist for:
+
+- Sale records.
+- Cash payments.
+- UPI payments.
+- Outstanding balances.
+- Shop records.
+- Visit records.
+- Salesman ownership.
+- Routes.
+- Route assignment.
+- Check-in timestamps.
+- Check-out timestamps.
+- Visit status.
+- Products, if product-level information exists.
+
+Do not invent a field or assume a database relationship that does not exist.
+
+### Skills and open-source research
+
+Inspect available coding-agent skills and project instructions.
+
+Use the appropriate installed skills for:
+
+- React and TypeScript.
+- Application architecture.
+- Data visualisation.
+- Data modelling.
+- Firestore.
+- Security.
+- Accessibility.
+- Performance.
+- Responsive design.
+- Testing.
+- Code review.
+
+Do not invent unavailable skills.
+
+Research the official Apache ECharts documentation and GitHub repository before integration.
+
+Prepare `PHASE_5_AUDIT.md` describing:
+
+1. Existing dashboard capabilities.
+2. Available data.
+3. Missing metrics.
+4. Existing aggregation logic.
+5. Firestore query requirements.
+6. Security constraints.
+7. Performance concerns.
+8. Proposed analytics screens.
+9. Dependencies required.
+10. Features that should remain deferred.
+
+---
+
+# 4. Open-source integration — Apache ECharts
+
+Use:
+
+**Apache ECharts**
+
+Official sources:
+
+- GitHub: [https://github.com/apache/echarts](https://github.com/apache/echarts)
+- Documentation: [https://echarts.apache.org/handbook/](https://echarts.apache.org/handbook/)
+- Modular import guide: [https://echarts.apache.org/handbook/en/basics/import/](https://echarts.apache.org/handbook/en/basics/import/)
+- Chart sizing: [https://echarts.apache.org/handbook/en/concepts/chart-size/](https://echarts.apache.org/handbook/en/concepts/chart-size/)
+- Chart interactions: [https://echarts.apache.org/handbook/en/concepts/event/](https://echarts.apache.org/handbook/en/concepts/event/)
+- Accessibility: [https://echarts.apache.org/handbook/en/best-practices/aria/](https://echarts.apache.org/handbook/en/best-practices/aria/)
+- License: [https://github.com/apache/echarts/blob/master/LICENSE](https://github.com/apache/echarts/blob/master/LICENSE)
+
+The researched package version was 6.1.0. Verify the current stable version, changelog and compatibility with the project's React, Vite and TypeScript versions before installation.
+
+### Why ECharts?
+
+Use it to provide:
+
+- Interactive charts.
+- Sales trends.
+- Comparison charts.
+- Payment breakdowns.
+- Visit-performance visualisation.
+- Interactive tooltips.
+- Date-range exploration.
+- Chart-click drill-down into actual records.
+- Responsive visualisations.
+
+Apache ECharts is licensed under Apache 2.0.
+
+### Dependency constraints
+
+Before installation:
+
+1. Check whether the project already includes a suitable chart library.
+2. If a suitable chart library exists, evaluate reusing it.
+3. Do not add ECharts when it would duplicate existing capabilities unnecessarily.
+4. If ECharts is selected, add only the `echarts` package.
+5. Do not add `echarts-for-react`.
+6. Do not add a dashboard framework.
+7. Do not add a separate analytics backend.
+
+Use ECharts directly with React lifecycle management.
+
+Use modular imports rather than importing every chart and component.
+
+Register only the required charts and components, such as:
+
+- LineChart.
+- BarChart.
+- PieChart.
+- GridComponent.
+- TooltipComponent.
+- LegendComponent.
+- DataZoomComponent, where needed.
+- AriaComponent.
+- CanvasRenderer or SVGRenderer, selected based on the tested requirements.
+
+Use dynamic imports or lazy loading so the chart library does not unnecessarily increase the initial application loading cost.
+
+Include appropriate third-party licence attribution and preserve the relevant licence notices.
+
+Do not install ECharts GL, 3D extensions or unnecessary chart extensions.
+
+---
+
+# 5. Main feature — Admin Analytics Dashboard
+
+Create a new admin-only navigation section:
+
+**Analytics**
+
+The new section should fit into the current Karavali Field interface.
+
+Do not redesign the entire application.
+
+Preserve the existing visual system, spacing, typography, navigation and mobile responsiveness.
+
+The dashboard should help an administrator answer:
+
+- How much did the team sell?
+- How much cash was recorded?
+- How much UPI was recorded?
+- What is the recorded outstanding balance?
+- Which salesmen completed their assigned visits?
+- How are sales changing over time?
+- Which routes have low completion?
+- Are there records that require attention?
+
+All figures must come from existing authoritative Firestore records or existing approved aggregation logic.
+
+Do not calculate important metrics from chart display values.
+
+Charts must visualise already verified calculations.
+
+---
+
+# 6. Analytics filters
+
+Implement shared dashboard filters.
+
+Required filters:
+
+- Today.
+- Yesterday.
+- Last 7 days.
+- Last 30 days.
+- This month.
+- Previous month.
+- Custom date range.
+- Salesman.
+- Route.
+
+Apply the business timezone:
+
+`Asia/Kolkata`
+
+The dashboard should default to the last 7 days, unless an existing application convention provides a better default.
+
+The custom date range must work across month and year boundaries.
+
+When no matching records exist, show an honest empty state.
+
+When data is loading or an error occurs, do not display incomplete figures as final totals.
+
+Keep chart filters and drill-down filters consistent.
+
+Do not introduce locality restrictions.
+
+---
+
+# 7. Dashboard KPI cards
+
+Create the following cards.
+
+### Sales
+
+Show:
+
+- Total sales amount.
+- Number of sales entries.
+- Comparison with the previous equivalent period, where enough data exists.
+
+### Cash
+
+Show total recorded cash.
+
+### UPI
+
+Show total recorded UPI.
+
+### Balance
+
+Show the outstanding or recorded balance using the existing application definition.
+
+Preserve:
+
+`Balance = Sale Amount - Cash - UPI`
+
+Do not invent a new payment or collection model.
+
+### Visits
+
+Show:
+
+- Assigned stops, if available for the selected period.
+- Completed visits.
+- No-sale visits.
+- Skipped visits.
+- Completion percentage.
+
+Do not calculate an assigned-stop completion percentage when the required denominator is unavailable.
+
+Use a neutral unavailable state rather than fabricating a percentage.
+
+### KPI comparison
+
+Where a previous-period comparison is shown:
+
+- Compare equivalent date ranges.
+- Use IST business dates.
+- Handle zero previous-period values correctly.
+- Display the actual absolute amount and percentage change.
+- Distinguish decreases from increases.
+- Do not show misleading percentage changes when the baseline is zero.
+
+All values must remain consistent with the existing Daily Closeout.
+
+---
+
+# 8. Chart 1 — Sales performance over time
+
+Use an ECharts line or grouped-bar chart.
+
+Display:
+
+- Daily sales amount.
+- Cash received.
+- UPI received.
+- Outstanding balance.
+
+Use distinct, readable series.
+
+Requirements:
+
+- Daily aggregation using IST dates.
+- Date-range filtering.
+- Tooltips with exact rupee values.
+- Responsive chart resizing.
+- Clear legends.
+- Empty state.
+- Loading state.
+- Error state.
+- Optional data zoom for longer periods.
+
+Do not treat outstanding balance as an amount collected.
+
+Do not use an unverified prediction or projection.
+
+Clicking a chart point should open the existing Sheet register with the corresponding date filter.
+
+---
+
+# 9. Chart 2 — Payment breakdown
+
+Use an ECharts donut chart.
+
+Display:
+
+- Cash.
+- UPI.
+- Outstanding balance.
+
+Only use this chart if all three values are available and reconciliation is valid.
+
+The components should reconcile to the sale amount according to the existing formula.
+
+Show:
+
+- Absolute amounts.
+- Percentages.
+- Total sales amount.
+
+If there are refunds, negative adjustments or unsupported records in the actual schema, inspect and handle them rather than forcing the data into an incorrect donut chart.
+
+Do not display misleading percentages.
+
+Clicking a segment should open the relevant existing Sheet records.
+
+---
+
+# 10. Chart 3 — Salesman performance
+
+Use a horizontal bar chart.
+
+Compare each salesman using:
+
+- Total sales.
+- Completed visits.
+- Assigned visits, where available.
+- No-sale visits.
+- Outstanding balances.
+
+Avoid combining unrelated units on a single axis.
+
+Use separate visualisations or clearly labelled metrics.
+
+Important fairness rules:
+
+- Do not rank salesmen solely by raw sales amount.
+- Display assigned workload and completed visits alongside sales.
+- Do not penalise salesmen for fewer assigned shops.
+- Do not infer effort from GPS location.
+- Do not create automated employee performance judgements.
+- Do not invent incentive calculations.
+
+Clicking a salesman should open the Sheet register filtered to that salesperson and the selected date range.
+
+Salesman data must remain admin-only in this dashboard unless a separate authorised own-performance view already exists.
+
+---
+
+# 11. Chart 4 — Visit completion
+
+Use a stacked bar chart or another suitable ECharts visualisation.
+
+Display:
+
+- Completed visits.
+- No-sale visits.
+- Skipped visits.
+- Remaining assigned stops, if supported by the actual route and visit schema.
+
+Support comparisons by:
+
+- Date.
+- Route.
+- Salesman.
+
+Make clear which data represents scheduled visits and which represents completed visit records.
+
+Do not count the same visit multiple times.
+
+Clicking a section must open the relevant existing visit register or filtered Sheet view.
+
+---
+
+# 12. Optional product analytics
+
+Inspect whether the actual sale-entry schema consistently stores product identifiers or names.
+
+If product-level information is reliable, implement:
+
+- Sales by product.
+- Quantity by product.
+- Total amount by product.
+
+Only include products with valid records.
+
+If the app does not store reliable product-level data, leave this section out.
+
+Do not introduce a new product catalogue as part of this phase.
+
+Do not invent missing product names.
+
+---
+
+# 13. Drill-down and data integrity
+
+This is a critical requirement.
+
+Charts must be connected to real source records.
+
+When an administrator clicks:
+
+- A date.
+- A salesman.
+- A route.
+- A payment category.
+- A visit-status category.
+
+The application should navigate to the existing Sheet or relevant record view using the selected filters.
+
+Do not create a second, independent sales database for analytics.
+
+Do not duplicate records to simplify chart aggregation.
+
+Do not build a parallel calculation system that produces different totals from Daily Closeout.
+
+### Reconciliation requirements
+
+For the same:
+
+- Date range.
+- Salesman.
+- Route.
+- Visit status.
+
+Verify that Analytics and Daily Closeout produce matching values.
+
+If there is a discrepancy, the analytics feature must fail its test.
+
+Do not hide the discrepancy by rounding chart values.
+
+Use integer-safe paise calculations and only format into rupees for display.
+
+---
+
+# 14. Firestore querying and pagination
+
+The previous Phase 4.1 work removed the original reporting limits through cursor pagination.
+
+Preserve that implementation.
+
+Use the existing:
+
+`src/utils/pagination.ts`
+
+Inspect its interfaces and use the established pagination helpers instead of introducing a competing system.
+
+Requirements:
+
+- Include all matching records.
+- Avoid duplicate documents across pages.
+- Use stable cursor ordering.
+- Retain legacy document compatibility.
+- Apply filters correctly.
+- Handle partial failures.
+- Avoid unnecessary real-time listeners.
+- Clean up subscriptions.
+- Avoid unbounded reads.
+
+Do not use an arbitrary limit and assume it represents the full reporting period.
+
+If all records have not been loaded, indicate that the result is still incomplete.
+
+Do not display a completed KPI until its aggregation is verified.
+
+Where possible, reuse the same validated dataset for KPI cards and charts to avoid repeated Firestore reads.
+
+Do not change Firestore Security Rules to support the dashboard.
+
+Do not expose admin records to salesmen.
+
+---
+
+# 15. Accessible and responsive charts
+
+The Analytics dashboard must work on:
+
+- Desktop.
+- Tablet.
+- Mobile screens.
+- 390 × 844 mobile viewport.
+
+Use a responsive grid.
+
+Charts must:
+
+- Resize correctly.
+- Avoid horizontal overflow.
+- Have readable axes and legends.
+- Use useful tooltips.
+- Have sufficient colour contrast.
+- Not rely on colour alone.
+- Include accessible chart descriptions.
+- Offer a text summary or accessible data table for important information.
+
+Use ECharts ARIA functionality where applicable.
+
+Use `ResizeObserver` where needed for chart container sizing.
+
+Clean up chart instances and listeners when components unmount.
+
+Do not leave chart instances running after navigating away.
+
+Use React effects and refs correctly.
+
+Avoid direct DOM manipulation outside the chart container.
+
+---
+
+# 16. Performance requirements
+
+The analytics feature must not slow down the existing salesman workflow.
+
+Requirements:
+
+- Lazy-load the Analytics route.
+- Load chart modules only when required.
+- Use modular ECharts imports.
+- Reuse existing paginated data.
+- Cache derived data only where safe.
+- Avoid redundant Firestore queries.
+- Avoid fetching historical data on every navigation.
+- Clean up listeners.
+- Handle large datasets.
+- Measure the actual production bundle-size impact.
+
+Compare before and after:
+
+- Initial JavaScript bundle size.
+- Analytics chunk size.
+- Initial dashboard load.
+- Chart render time.
+- Number of Firestore document reads.
+
+Do not optimise based on assumptions alone.
+
+If the analytics library creates an unjustified performance penalty, reconsider the integration.
+
+Do not install TanStack Virtual or another virtualisation dependency unless profiling proves a real rendering bottleneck.
+
+---
+
+# 17. Security and privacy
+
+Analytics must inherit the existing role and ownership model.
+
+Admin:
+
+- May view global business analytics.
+
+Salesman:
+
+- Must not gain access to other salesmen's private records.
+- Must not access admin-only analytics through a direct route.
+- Must not gain access by manipulating query parameters.
+- Must not access another user's export through chart drill-down.
+
+All protection must remain enforced by the actual data-access layer and Firestore Security Rules.
+
+Do not expose:
+
+- Owner phone numbers unnecessarily.
+- Authentication tokens.
+- Private user information.
+- Internal error details.
+- Other salesmen's private records.
+
+Do not introduce employee tracking or background location collection.
+
+---
+
+# 18. Translations and branding
+
+Add all new text to the existing translation system.
+
+Required languages:
+
+- English.
+- Kannada.
+- Hindi.
+
+No hardcoded English-only interface strings.
+
+Translate:
+
+- Analytics navigation.
+- KPI titles.
+- Chart titles.
+- Chart labels.
+- Legends.
+- Tooltips where practical.
+- Filter names.
+- Empty states.
+- Error messages.
+- Comparison labels.
+- Data tables.
+- Export or drill-down labels.
+
+Preserve:
+
+- Karavali Field identity.
+- Existing logo.
+- Existing tagline.
+- Current colour system.
+- Existing localStorage keys.
+
+Do not reintroduce BeatAdda branding.
+
+---
+
+# 19. Testing
+
+Add tests for all analytics calculations independently of the chart library.
+
+Test:
+
+1. Daily sales aggregation.
+2. Cash aggregation.
+3. UPI aggregation.
+4. Outstanding balance calculation.
+5. Payment breakdown reconciliation.
+6. Salesman aggregation.
+7. Visit status aggregation.
+8. Date-range filtering.
+9. IST midnight boundaries.
+10. Month-end and year-end boundaries.
+11. Empty datasets.
+12. Zero previous-period values.
+13. Pagination across multiple pages.
+14. Overlapping cursors.
+15. Duplicate document prevention.
+16. Partial query failure.
+17. Admin permissions.
+18. Salesman restrictions.
+19. Chart-click drill-down.
+20. EN/KN/HI translation coverage.
+
+Compare Analytics totals against Daily Closeout for the same filter combinations.
+
+### Browser regression
+
+Run:
+
+- Desktop Analytics.
+- Mobile Analytics.
+- Admin navigation.
+- Existing Daily Closeout.
+- Existing Sheet register.
+- Existing salesman views.
+- Existing map.
+- Excel export.
+- English, Kannada and Hindi.
+- Empty state.
+- Long date range.
+- Error state.
+- Chart drill-down.
+
+Verify that existing Phase 1–4.1 behaviour remains unchanged.
+
+---
+
+# 20. Features explicitly excluded
+
+Do not implement these during Phase 5:
+
+- AI sales forecasts.
+- AI performance scoring.
+- Automated commission calculations.
+- Payroll.
+- Inventory.
+- Stock management.
+- Payment collection workflows.
+- Customer credit scoring.
+- Predictive customer analytics.
+- Live traffic.
+- Continuous GPS tracking.
+- WhatsApp notifications.
+- Push notification services.
+- Paid analytics platforms.
+- Superset or Metabase deployment.
+- New backend services.
+- New paid infrastructure.
+
+These features require separate business rules and should not be added automatically.
+
+---
+
+# 21. Required deliverables
+
+Create:
+
+1. `PHASE_5_AUDIT.md`
+2. `PHASE_5_DESIGN.md`
+3. `PHASE_5_CHANGELOG.md`
+4. `PHASE_5_TEST_REPORT.md`
+5. `THIRD_PARTY_NOTICES.md` or update the existing third-party licence documentation.
+6. Analytics calculation tests.
+7. Updated screenshots.
+
+Save screenshots in:
+
+`.aistudio/artifacts/computer_use/`
+
+Suggested screenshots:
+
+- `p5-analytics-desktop.png`
+- `p5-sales-trend.png`
+- `p5-payment-breakdown.png`
+- `p5-salesman-performance.png`
+- `p5-visit-completion.png`
+- `p5-analytics-mobile.png`
+- `p5-analytics-kannada.png`
+- `p5-analytics-hindi.png`
+
+Only create screenshots that reflect actual implemented functionality.
+
+---
+
+# 22. Final report
+
+Include:
+
+### A. Architecture audit
+
+What was inspected and what was reused.
+
+### B. Open-source integration
+
+- Tool name.
+- Official repository.
+- Version.
+- Licence.
+- Components imported.
+- Why it was selected.
+- Bundle-size impact.
+
+### C. Analytics implementation
+
+Every chart, metric and filter implemented.
+
+### D. Data accuracy
+
+Reconciliation results against Daily Closeout.
+
+### E. Security
+
+Admin and salesman access verification.
+
+### F. Performance
+
+Bundle size, data loading and chart rendering.
+
+### G. Regression
+
+Status of every existing Phase 1–4.1 feature.
+
+### H. Testing
+
+Exact pass, fail, blocked and not-run counts.
+
+### I. Outstanding release gates
+
+Do not hide the outstanding Phase 4.1 release blockers.
+
+### J. Deployment
+
+Explicitly state whether anything was deployed. The answer must be no unless a separate, explicit release approval has been received.
+
+---
+
+# 23. Final acceptance criteria
+
+Phase 5 is complete only when:
+
+- Analytics use existing authoritative records.
+- All matching paginated data is included.
+- Daily Closeout and Analytics totals reconcile.
+- Salesman permissions remain secure.
+- Chart interactions open the correct records.
+- IST calculations are correct.
+- English, Kannada and Hindi work.
+- Charts work on mobile and desktop.
+- Chart instances and subscriptions clean up correctly.
+- ECharts is imported modularly.
+- Third-party licence notices are retained.
+- No paid service is introduced.
+- No unnecessary dependency is introduced.
+- Existing Phase 1–4.1 features continue passing regression tests.
+
+The Phase 4.1 production-release verdict must remain separate from the Phase 5 development verdict.
+
+**Prioritise accurate business information over attractive charts. A beautiful dashboard that displays incomplete sales figures is a failed implementation.**
+
+Proceed with the audit first. Implement only the features supported by the actual data model and current security architecture.
+
+
+
+## **Why this is the right addition**
+
+The main benefit is that the admin will be able to move from simply checking total sales to understanding how sales, collections and field visits are performing together.
+
+I would **not** add Metabase or Apache Superset now. They introduce a separate analytics deployment and data-access architecture that Karavali Field does not currently need. ECharts gives you the useful visualisation layer inside the existing app.
+
+One additional idea for later: use TanStack Virtual only if actual profiling shows the Sheet register becoming slow with large record sets. Its headless design would allow you to retain your existing UI, but it is not necessary merely because the database is growing.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub+1
+
+
+
+**My suggested sequence:** finish the Phase 4.1 real-world release gates, develop Phase 5 separately, reconcile its figures against Daily Closeout, and then release both together only after they pass their respective checks.

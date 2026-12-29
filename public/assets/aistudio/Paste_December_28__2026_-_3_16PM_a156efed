@@ -1,0 +1,1093 @@
+**This works as a Phase 3.1 milestone, but it is not yet production-ready.** The next phase should be **Phase 4: Production Readiness, Data Integrity & Field Operations**—not another round of map features.
+
+The main outstanding risks are more important than new features:
+
+1. **Firestore security has not passed emulator testing.** A successful build and UI test cannot prove that salesmen cannot read or modify another salesperson's data. Firebase recommends testing Security Rules with the Local Emulator Suite.&#x20;
+
+   [image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+   firebase.google.com+1
+
+2. **Offline sales reliability needs explicit verification.** Firestore web persistence is disabled by default; when enabled, concurrent edits to the same document use last-write-wins. Its offline behaviour needs to be designed around your custom queue, not simply switched on.&#x20;
+
+   [image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+   firebase.google.com+1
+
+3. **Road routing is still optional infrastructure.** Until Valhalla or OSRM is configured and tested against real routes, the app must continue to identify straight-line ordering honestly.
+
+4. **Live operational validation is missing.** Real Google Sign-In, actual GPS, navigation handoff, offline recovery and physical-device Excel sharing still need field testing.
+
+I would make the next phase a controlled hardening phase, with a small but useful addition: an **admin daily operations and sales closeout view** using data the app already collects. I would not add inventory, commissions, payment gateways or WhatsApp automation yet; those need confirmed business rules and field feedback.
+
+## **What I recommend doing next**
+
+I would run the work in this order:
+
+| Priority | Work                                   | Why it matters                               |
+| -------- | -------------------------------------- | -------------------------------------------- |
+| 1        | Firestore security verification        | Proves role and data isolation               |
+| 2        | Offline queue and duplicate prevention | Prevents lost or duplicated sales and visits |
+| 3        | Real device and live account testing   | Validates the actual field workflow          |
+| 4        | Data backup and recovery procedure     | Protects business records                    |
+| 5        | Admin daily sales closeout             | Makes existing sales data more useful        |
+| 6        | Performance, cost and deployment audit | Prepares the app for more users and shops    |
+
+Two important cost considerations from the current Firebase documentation:
+
+- Scheduled Firestore backups require the Blaze plan, with additional charges for backup storage and restoration. Don't enable them under the assumption that they are free.&#x20;
+
+  [image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+  firebase.google.com+1
+
+- Firebase recommends App Check as part of production preparation. Its web options include reCAPTCHA v3 and reCAPTCHA Enterprise; Enterprise currently documents up to 10,000 assessments per month at no cost. Treat it as an optional security enhancement, verify the current project pricing and expected usage, and don't enforce it before testing legitimate users.&#x20;
+
+  [image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+  firebase.google.com+1
+
+
+
+## **Phase 4 prompt**
+
+This is the prompt I recommend using in Google AI Studio. It tells the agent to audit first, then implement only justified changes. It also includes a daily closeout feature without turning the project into an unnecessarily large ERP system.
+
+
+
+# KARAVALI FIELD — PHASE 4
+
+## Production Readiness, Data Integrity & Field Operations
+
+### 1. Project identity and instructions
+
+Continue the existing **Karavali Field** application.
+
+**Brand:** Karavali Field\
+**Tagline:** Every galli. Every rupee.\
+**Theme:** Bengaluru-inspired technology startup.
+
+The project has already completed:
+
+- Phase 1 — Authentication, user roles, shop management and GPS.
+- Phase 2 — Route management, salesman visits, check-in/check-out and route workflows.
+- Phase 3 — Shop editing, sales entry, audit history, Sheet register and Excel exports.
+- Phase 3.1 — Bengaluru map coverage improvements, map search, coverage layers, optional road-routing architecture, geocoding architecture and map usability improvements.
+
+Phase 3.1 is the current baseline.
+
+**This is an existing application, not a new project.**
+
+Do not rebuild the application, replace working modules, change its architecture unnecessarily or remove existing functionality.
+
+Your primary objective is to make Karavali Field reliable enough for a controlled real-world field-sales pilot.
+
+Prioritise data integrity, security, offline reliability, business accuracy and operational usability over adding visual features.
+
+---
+
+# 2. Mandatory project constraints
+
+These constraints override implementation preferences.
+
+### Branding
+
+Keep:
+
+- Karavali Field
+- Every galli. Every rupee.
+- English: Karavali Field
+- Kannada: ಕರಾವಳಿ ಫೀಲ್ಡ್
+- Hindi: करावली फ़ील्ड
+
+Preserve the Bengaluru-inspired branding.
+
+Do not reintroduce BeatAdda branding.
+
+Do not rename existing localStorage keys beginning with `beatadda_`. They are intentionally preserved for compatibility with existing saved preferences and drafts.
+
+### Firebase
+
+The actual Firebase project ID is:
+
+`karavali-feild`
+
+Keep this exact ID.
+
+Do not:
+
+- Create another Firebase project.
+- Change the Firebase project ID.
+- Migrate the database.
+- Deploy to `kinetic-surface-v4flp`.
+- Replace Firebase with another backend.
+- Weaken Firestore Security Rules.
+- Claim that production rules were deployed unless this is verified.
+
+`firestore.rules` was not changed during Phase 3.1.
+
+### Mapping
+
+Preserve:
+
+- MapLibre GL JS.
+- OpenFreeMap vector tiles.
+- OpenStreetMap data.
+- Existing Bengaluru map configuration.
+- Existing map search and coverage layers.
+- Optional Valhalla/OSRM integration through environment variables.
+- Optional Photon integration through environment variables.
+
+Do not introduce paid map services, public Nominatim requests or hardcoded routing endpoints.
+
+### Cost and dependencies
+
+No paid services. No unnecessary dependencies.
+
+Do not add:
+
+- Paid APIs.
+- Paid cloud functions.
+- Paid analytics.
+- Paid map services.
+- Paid geocoding.
+- Paid routing.
+- Paid notification systems.
+- Additional paid hosting.
+- Unnecessary libraries.
+
+Reuse existing packages and built-in browser APIs wherever possible.
+
+Do not upgrade the Firebase pricing plan as part of this phase.
+
+If a capability requires billing, credentials or separate hosting, document the requirement rather than silently implementing it.
+
+---
+
+# 3. First action — inspect the entire existing project
+
+Before writing code, perform a complete audit.
+
+Inspect:
+
+- Entire project structure.
+- `package.json`.
+- Existing scripts and dependencies.
+- Project-specific `AGENTS.md`, `GEMINI.md`, `README.md` or equivalent instructions.
+- Available agent skills and skill directories.
+- Authentication implementation.
+- Firebase initialization.
+- Firestore data structures.
+- `firestore.rules`.
+- `firebase.json`.
+- `firestore.rules.test.mjs`.
+- `src/utils/offlineQueue.ts`.
+- Sales calculations and validation.
+- Visit creation and editing.
+- Route management.
+- IST date calculations.
+- Audit history.
+- Excel generation.
+- Map components.
+- Existing error handling.
+- PWA manifest and service worker, if present.
+- Existing tests and browser automation.
+
+### Skills and workflows
+
+Inspect the skills actually available in the current coding environment.
+
+Use relevant installed skills for:
+
+- Application architecture.
+- Firebase and Firestore security.
+- Frontend code quality.
+- Offline-first application design.
+- PWA behaviour.
+- Testing and browser automation.
+- Accessibility.
+- Performance optimisation.
+- Responsive design.
+- Data integrity.
+- Security auditing.
+
+If GSD, code review, audit or verification workflows are available, use their appropriate workflows.
+
+Do not assume a skill is installed when it is not available. Do not invent skill names, instructions or capabilities.
+
+Do not install duplicate skills or unnecessary packages.
+
+Use available skills to improve the implementation, but make all final decisions based on the actual Karavali Field codebase.
+
+### Required audit output
+
+Before implementation, produce a short `PHASE_4_AUDIT.md` containing:
+
+1. Current architecture.
+2. Existing features verified in code.
+3. Existing weaknesses.
+4. Security risks.
+5. Offline and synchronization risks.
+6. Data-integrity risks.
+7. Testing gaps.
+8. Proposed changes.
+9. Files likely to be affected.
+10. Changes that should explicitly be deferred.
+
+Do not overwrite working code before this audit.
+
+---
+
+# 4. Phase 4A — Firestore security and access-control verification
+
+This is the highest-priority part of Phase 4.
+
+The existing UI tests are not enough to prove that the application is secure.
+
+Run the Firebase Local Emulator Suite using the actual project rules file.
+
+Use the existing test setup wherever possible.
+
+### 4.1 Test all user states
+
+Test:
+
+- Unauthenticated user.
+- Newly registered pending user.
+- Approved salesman.
+- Disabled salesman.
+- Admin.
+- Salesman A.
+- Salesman B.
+
+### 4.2 Test data isolation
+
+Explicitly test that:
+
+- Salesman A cannot read Salesman B's private sales entries.
+- Salesman A cannot edit Salesman B's shops.
+- Salesman A cannot edit Salesman B's visits.
+- Salesman A cannot access another user's private route records.
+- A salesman cannot access admin-only audit history.
+- Pending users cannot access protected data.
+- Disabled users cannot access protected data.
+- Users cannot promote their own role.
+- Users cannot change their own approval or active status.
+- A salesman cannot assign shops or routes to themselves through direct Firestore writes.
+- Admin permissions continue working correctly.
+
+### 4.3 Validate data fields and business restrictions
+
+Test that Firestore rejects:
+
+- Negative sales amounts.
+- Negative payment amounts.
+- Cash plus UPI exceeding the sale amount.
+- Invalid shop coordinates.
+- Modified protected ownership fields.
+- Invalid route dates.
+- Unauthorized historical edits.
+- Unauthorized visit status changes.
+- Attempts to forge audit history.
+- Attempts to bypass same-day editing restrictions.
+
+Test the IST calendar-day boundary, including edits close to midnight and after the date changes.
+
+Use controlled test timestamps. Do not rely solely on the test computer's local timezone.
+
+### 4.4 Rules implementation
+
+Inspect the actual Security Rules to confirm that they enforce the business restrictions independently of the frontend.
+
+Do not rely on hiding buttons or restricting UI navigation.
+
+If a real vulnerability is found:
+
+1. Explain the vulnerability.
+2. Identify the affected rule.
+3. Propose the smallest safe fix.
+4. Add a regression test.
+5. Run the complete rules test suite again.
+
+Do not modify production rules merely for code cleanliness.
+
+### 4.5 Emulator execution
+
+Run:
+
+`firebase emulators:exec --only firestore "node --test firestore.rules.test.mjs"`
+
+First confirm that `firebase.json` points to the intended rules file.
+
+The emulator must not accidentally run with open rules.
+
+If Java is unavailable, document that the emulator suite could not be run. Do not label the tests passed based only on syntax checking.
+
+**No production Firebase deployment during this phase.**
+
+---
+
+# 5. Phase 4B — Offline-first reliability and synchronization
+
+Karavali Field is used during field visits. Connectivity may be unreliable.
+
+A salesman must not lose an important visit or sale because the network disconnects.
+
+Audit the existing custom offline queue carefully before changing it.
+
+Inspect `src/utils/offlineQueue.ts` and every workflow that writes to Firestore.
+
+### 5.1 Queue behaviour
+
+Ensure queued operations have:
+
+- A stable unique operation ID.
+- A unique idempotency key.
+- User ownership.
+- Operation type.
+- Creation timestamp.
+- Current synchronization state.
+- Retry count.
+- Error information.
+- Schema version.
+- Original payload.
+
+Use clear states:
+
+- Pending.
+- Syncing.
+- Synced.
+- Failed.
+- Requires attention.
+
+Do not silently delete failed records.
+
+### 5.2 Duplicate prevention
+
+This is critical.
+
+Test the following scenario:
+
+1. A salesman records a sale.
+2. The network disconnects before confirmation.
+3. The app retries the same operation.
+4. The browser refreshes.
+5. The salesman opens the app again.
+6. The network reconnects.
+
+The system must not create two sales from one user action.
+
+Use deterministic document IDs or another safe idempotency design where appropriate.
+
+Do not assume a network retry means the first write failed. Verify the actual saved record before creating a new one.
+
+Apply the same principle to:
+
+- Visit check-in.
+- Visit check-out.
+- Sales records.
+- Shop edits.
+- Route-related changes.
+
+### 5.3 Retry and error handling
+
+Implement or improve:
+
+- Safe retry handling.
+- Exponential backoff.
+- Network recovery detection.
+- Duplicate operation protection.
+- Manual retry.
+- Clear failure messages.
+- Protection against simultaneous sync attempts.
+- Recovery after browser closure and reopening.
+
+Do not rely solely on `navigator.onLine` as proof that Firestore is reachable.
+
+### 5.4 Conflict handling
+
+When the same record has been edited by multiple users or devices:
+
+- Detect conflicting versions.
+- Preserve the original record.
+- Do not silently overwrite a newer edit.
+- Show a clear conflict message.
+- Allow an authorized resolution workflow.
+- Record the final change in the audit history.
+
+### 5.5 Local storage and IndexedDB
+
+Keep existing localStorage keys and preserve existing user drafts.
+
+Do not blindly migrate the existing queue to IndexedDB.
+
+First identify whether the current localStorage implementation has actual limits or reliability problems.
+
+Use browser-native IndexedDB only when the audit justifies it and a backward-compatible migration can be implemented and tested.
+
+Do not store passwords, Firebase tokens or other credentials inside the custom offline queue.
+
+### 5.6 Firestore offline persistence
+
+Audit whether Firestore's native web persistence is enabled.
+
+Do not enable it automatically.
+
+Consider:
+
+- Shared devices.
+- Sensitive shop-owner and sales information.
+- Data retained after logout.
+- Multi-tab behaviour.
+- Cache clearing.
+- Conflicts between custom queue writes and Firestore's native synchronization.
+
+If native persistence is enabled or recommended, explain the security and synchronization implications before changing the configuration.
+
+The custom queue and native Firestore offline cache must not create competing sources of truth.
+
+### 5.7 User interface
+
+Add a clear synchronization status to the salesman experience.
+
+The user should be able to see whether a record is:
+
+- Saved locally.
+- Waiting to sync.
+- Synchronizing.
+- Successfully synchronized.
+- Failed and awaiting attention.
+
+The user must never see a success message that implies a remote database write completed when the record is only saved locally.
+
+---
+
+# 6. Phase 4C — Sales and visit data integrity
+
+Verify the calculations and state transitions in the existing application.
+
+### 6.1 Sales calculations
+
+Preserve:
+
+`Balance = Sale Amount - Cash - UPI`
+
+Ensure:
+
+- No negative amounts.
+- No payment over the sale amount.
+- Correct decimal handling.
+- Correct display of rupee values.
+- Consistent totals in the Sheet register and admin reports.
+- No floating-point precision errors.
+- No duplicate sales during retries.
+
+Inspect the current storage format before changing currency representation.
+
+If using integer paise would require migrating historical records, do not perform that migration casually. Propose and test a backwards-compatible approach first.
+
+### 6.2 Visit state integrity
+
+Test:
+
+- Only one open visit at a time per salesman.
+- Duplicate check-in prevention.
+- Duplicate check-out prevention.
+- Valid check-in and check-out state transitions.
+- No check-out for a nonexistent visit.
+- Correct behaviour when the network disconnects during a visit.
+- Correct route progression after browser refresh.
+- Proper recording of skipped and no-sale visits.
+
+### 6.3 IST handling
+
+Keep the business timezone as:
+
+`Asia/Kolkata`
+
+Ensure:
+
+- Business dates are calculated consistently.
+- Historical sales remain linked to the correct business date.
+- Same-day editing restrictions work across UTC/IST boundaries.
+- Device timezone changes do not corrupt historical records.
+- Firestore timestamps and business dates are not confused.
+
+Preserve existing server timestamp usage and date validation.
+
+### 6.4 GPS integrity
+
+Audit:
+
+- GPS permission denial.
+- Stale location readings.
+- Poor accuracy readings.
+- GPS time and timestamp.
+- Distance from the registered shop.
+- Manual location selection.
+- Location changes during a visit.
+
+Preserve the existing non-blocking distance and accuracy flags unless there is a proven security issue.
+
+Do not claim that browser GPS is tamper-proof.
+
+Do not introduce continuous background location tracking.
+
+Capture location only where the existing business workflow requires it.
+
+---
+
+# 7. Phase 4D — Admin daily operations and sales closeout
+
+Add a practical admin view using the data already stored by the application.
+
+Do not build a completely new accounting system.
+
+Create a **Daily Operations / Sales Closeout** section.
+
+### 7.1 Filters
+
+Support:
+
+- Business date.
+- Date range.
+- Salesman.
+- Route.
+- Visit status.
+
+Use the existing IST business-date rules.
+
+### 7.2 Summary metrics
+
+Where source records support them, show:
+
+- Total sales amount.
+- Total cash received.
+- Total UPI received.
+- Total outstanding balance.
+- Number of visits completed.
+- Number of no-sale visits.
+- Number of skipped visits.
+- Number of assigned stops.
+- Route completion percentage.
+- Sales by salesman.
+- Sales by day.
+
+Calculate these from actual stored records.
+
+Do not invent figures or use sample records in production summaries.
+
+### 7.3 Salesman summary
+
+For each salesman, show:
+
+- Visits planned.
+- Visits completed.
+- No-sale visits.
+- Skipped visits.
+- Total sales.
+- Cash collection.
+- UPI collection.
+- Outstanding amount.
+- Relevant exceptions.
+
+Clicking a metric should open the records behind that figure.
+
+Do not show one salesperson's restricted private records to another salesperson.
+
+### 7.4 Reconciliation
+
+Add a clear closeout view that helps an admin identify:
+
+- Sales with outstanding balances.
+- Cash and UPI totals.
+- Unusual payment combinations.
+- Incomplete visits.
+- Failed offline synchronization.
+- Records requiring attention.
+
+Do not automatically modify or settle a sale based on a summary calculation.
+
+The underlying sales record remains the source of truth.
+
+### 7.5 Export
+
+Reuse the existing Excel export approach wherever possible.
+
+Preserve:
+
+`Karavali-Field-Sheet-*.xlsx`
+
+Ensure exports:
+
+- Respect filters.
+- Have accurate totals.
+- Include clear date and salesman fields.
+- Avoid duplicate records.
+- Maintain readable formatting.
+- Follow the existing authorization model.
+
+Do not add a new paid Excel library.
+
+---
+
+# 8. Phase 4E — Data protection, export and recovery
+
+Treat the sales records, shop records and visit history as business-critical information.
+
+### 8.1 Data protection audit
+
+Inspect:
+
+- Which data is stored.
+- Which fields contain personal information.
+- Which user roles can access each collection.
+- Whether records can be deleted.
+- Whether edits are recorded.
+- Whether exports can expose other users' data.
+- Whether sensitive information remains after logout.
+
+Do not log authentication tokens, passwords or unnecessary personal information.
+
+### 8.2 Backup and recovery plan
+
+Create `DATA_RECOVERY_RUNBOOK.md`.
+
+It must explain:
+
+- Which data is critical.
+- What export options currently exist.
+- How an authorized administrator can preserve business records.
+- How to validate an exported dataset.
+- What is required to recover data.
+- Which recovery actions require Firebase Console permissions.
+- Which features require billing.
+
+Important:
+
+The existing Excel Sheet export is not automatically a complete Firestore backup.
+
+Do not describe a spreadsheet export as a full database backup.
+
+Do not enable paid scheduled Firestore backups, PITR or paid restore operations.
+
+Do not introduce service-account credentials into frontend code.
+
+If a full backup mechanism is not possible within the current free-service constraint, state the exact limitation and provide a realistic manual preservation procedure.
+
+---
+
+# 9. Phase 4F — Production security and cost readiness
+
+Inspect the application as if real salesmen and real business records were being used.
+
+### Authentication
+
+Verify:
+
+- Google Sign-In.
+- Approved authentication domains.
+- Pending user behaviour.
+- Disabled user behaviour.
+- Sign-out.
+- Expired authentication.
+- User profile changes during an active session.
+- Role changes during an active session.
+
+When a user's account becomes disabled, the app should stop exposing protected screens and clear appropriate user-specific local state.
+
+Do not claim that a Firestore profile flag revokes a Google authentication token unless that has actually been implemented and verified.
+
+### App Check
+
+Evaluate Firebase App Check as an optional protection layer.
+
+Check the currently supported web providers, pricing, free allowance, domain requirements and compatibility.
+
+Do not introduce an unexpected bill.
+
+If the required setup is not available or cannot be verified as free for the expected usage, document the setup rather than enforcing it.
+
+Do not treat App Check as a replacement for Firestore Security Rules.
+
+### Environment variables
+
+Audit:
+
+- `VITE_VALHALLA_URL`
+- `VITE_OSRM_URL`
+- `VITE_PHOTON_URL`
+- Firebase configuration variables.
+- Production environment variables.
+
+Remember that Vite variables exposed through `VITE_` are client-visible.
+
+Never place service-account keys, private tokens, passwords or secret API keys in client-side environment variables.
+
+### Firestore usage and cost
+
+Review:
+
+- Repeated Firestore reads.
+- Unnecessary real-time listeners.
+- Listeners not cleaned up on component unmount.
+- Unbounded queries.
+- Excessive duplicate writes.
+- Unnecessary map-related Firestore reads.
+- Large documents.
+- Query indexes.
+- Data retention.
+
+Use pagination or limits where suitable.
+
+Do not fetch the entire database just to populate a dashboard.
+
+Review the actual project's current plan and usage. Do not assume that the no-cost quotas are sufficient for unrestricted usage.
+
+### Deployment security
+
+Audit the existing deployment configuration for:
+
+- Secure HTTPS.
+- Correct production environment variables.
+- Appropriate security headers.
+- Content Security Policy compatibility with MapLibre.
+- Correct PWA caching behaviour.
+- Safe cache handling for authenticated information.
+- No exposed secrets.
+- No development-only logging or endpoints in production.
+
+Do not break map workers, vector tiles or authentication by applying an overly restrictive Content Security Policy.
+
+---
+
+# 10. Phase 4G — Performance, usability and accessibility
+
+Keep the established Karavali Field visual identity.
+
+Do not redesign the entire application.
+
+Improve only issues demonstrated by audit or testing.
+
+### Performance
+
+Inspect:
+
+- Initial app load.
+- Firestore query performance.
+- Map rendering.
+- Large shop lists.
+- Large visit histories.
+- Excel generation.
+- Memory leaks.
+- Event-listener cleanup.
+- Mobile responsiveness.
+
+Avoid unnecessary rendering and repeated database subscriptions.
+
+### Mobile workflow
+
+Test the actual salesman journey:
+
+1. Open the app.
+2. Sign in.
+3. Open Today's Route.
+4. View the assigned stops.
+5. Navigate to a shop.
+6. Check in.
+7. Enter the sale.
+8. Record cash and UPI.
+9. Add remarks.
+10. Check out.
+11. Move to the next stop.
+12. Review synchronization status.
+
+Ensure the buttons and controls are usable with one hand on a mobile screen.
+
+Do not introduce background GPS tracking.
+
+### Accessibility
+
+Inspect:
+
+- Text contrast.
+- Button sizes.
+- Keyboard navigation.
+- Form labels.
+- Focus visibility.
+- Dialog behaviour.
+- Screen-reader labels.
+- Loading and error messages.
+
+All essential workflows must remain available in English, Kannada and Hindi.
+
+---
+
+# 11. Phase 4H — Field pilot and real-world validation
+
+A successful headless browser test is not the same as a successful field deployment.
+
+Prepare a `FIELD_PILOT_RUNBOOK.md`.
+
+The pilot should use:
+
+- One administrator.
+- At least two approved salesmen.
+- Real test shops or explicitly designated pilot records.
+- Actual Android or iPhone devices.
+- Actual Google Sign-In accounts.
+- The correct `karavali-feild` Firebase project.
+
+### Pilot scenarios
+
+Test:
+
+1. Sign-in and approval.
+2. User deactivation.
+3. Shop creation.
+4. Shop editing.
+5. Route assignment.
+6. GPS check-in.
+7. GPS check-out.
+8. Sale entry.
+9. Cash and UPI totals.
+10. Offline sale entry.
+11. Reconnection and synchronization.
+12. Duplicate submission prevention.
+13. Same-day editing.
+14. Historical editing restrictions.
+15. Excel export.
+16. Native navigation handoff.
+17. Poor GPS accuracy.
+18. Lost connectivity during a visit.
+19. App closure and reopening during a queued operation.
+
+Record actual failures and user feedback.
+
+Do not mark physical-device tests as passed based on a desktop emulator.
+
+Do not roll out to all salesmen until critical data-integrity and security tests pass.
+
+---
+
+# 12. Testing requirements
+
+Re-run the existing test suite.
+
+Preserve the existing successful tests:
+
+- Unit tests.
+- TypeScript.
+- ESLint.
+- Firestore rules syntax.
+- Vite production build.
+- Headless Chromium.
+- English, Kannada and Hindi.
+- Admin and salesman views.
+- Maps.
+- Routes.
+- Sheet register.
+- Excel export.
+- Mobile responsiveness.
+
+Add or extend tests for:
+
+- Firestore role isolation.
+- Ownership checks.
+- Pending and disabled accounts.
+- Same-day IST boundaries.
+- Sales calculation precision.
+- Duplicate write prevention.
+- Offline queue recovery.
+- Sync retries.
+- Multi-tab queue behaviour.
+- Conflict handling.
+- Duplicate check-in prevention.
+- Failed sync recovery.
+- Daily closeout totals.
+- Restricted export access.
+- Logout and user-specific cache handling.
+
+Report actual test results. Do not suppress useful errors simply to claim zero console errors.
+
+---
+
+# 13. Phase 4 scope restrictions
+
+Do not turn this phase into an ERP rewrite.
+
+Do not implement these features automatically:
+
+- Inventory and stock management.
+- Purchase management.
+- Returns and credit notes.
+- Payment gateways.
+- Automated commission calculations.
+- Employee payroll.
+- Fuel and travel expense claims.
+- WhatsApp automation.
+- Push notifications.
+- Live traffic.
+- Background salesman location tracking.
+- Customer credit scoring.
+- AI-generated sales forecasts.
+
+These may become future phases after the actual field workflow has been validated.
+
+You may document which of these would be useful, but do not add them without established business rules.
+
+---
+
+# 14. Required deliverables
+
+Create or update:
+
+1. `PHASE_4_AUDIT.md`
+2. `PHASE_4_CHANGELOG.md`
+3. `PHASE_4_TEST_REPORT.md`
+4. `FIELD_PILOT_RUNBOOK.md`
+5. `DATA_RECOVERY_RUNBOOK.md`
+
+Save updated screenshots in:
+
+`.aistudio/artifacts/computer_use/`
+
+Use descriptive filenames.
+
+### Final report must include
+
+**A. Architecture audit**
+
+What was inspected and what was already working.
+
+**B. Security**
+
+Rules tested, role isolation results, vulnerabilities found and fixes made.
+
+**C. Offline reliability**
+
+Queue design, retry behaviour, duplicate prevention and conflict handling.
+
+**D. Business data integrity**
+
+Sales, payment calculations, IST date handling and visit-state correctness.
+
+**E. Admin closeout**
+
+What metrics were implemented and how they were calculated.
+
+**F. Cost audit**
+
+Any usage concern, service requirement or billing dependency.
+
+**G. Regression status**
+
+Explicit status of every Phase 1, Phase 2, Phase 3 and Phase 3.1 feature.
+
+**H. Test report**
+
+Use the statuses:
+
+- Passed.
+- Failed.
+- Blocked.
+- Not run.
+
+Never mark an untested feature as passed.
+
+**I. Firebase deployment**
+
+Confirm:
+
+- The project remains `karavali-feild`.
+- Whether `firestore.rules` changed.
+- Whether anything was deployed.
+- Whether `kinetic-surface-v4flp` remained untouched.
+
+**J. Remaining work**
+
+List only genuine outstanding issues and real-device or external-service blockers.
+
+---
+
+# 15. Final acceptance criteria
+
+Phase 4 is complete only when:
+
+- Phase 1–3.1 functionality remains intact.
+- Firestore security rules are tested with the emulator.
+- Admin and salesman data isolation is proven.
+- Offline operations do not create duplicate sales or visits.
+- Queued records recover after browser closure and reconnection.
+- Sales totals and payment calculations remain correct.
+- IST date restrictions are verified.
+- Admin closeout figures match their underlying records.
+- Mobile layouts and core workflows pass regression checks.
+- No new paid services have been introduced.
+- No unnecessary dependencies have been added.
+- No unverified production deployment is claimed.
+
+**The objective is not to make Karavali Field appear complete. The objective is to make its records trustworthy when real people use it to manage real shop visits and sales.**
+
+Proceed with the codebase audit first, then implement the smallest safe set of changes necessary to satisfy the acceptance criteria.
+
+
+
+## **What you should personally do after Phase 4**
+
+There are several tasks the coding agent cannot prove through a local preview. Keep these as your own release checklist:
+
+**Before allowing real salesmen to use it**
+
+0 of 10 completed
+
+0%
+
+Save a clean backup or version-control checkpoint of the complete Phase 3.1 project.
+
+Verify the Firebase Console project is karavali-feild.
+
+Run the Firestore emulator suite on a machine with Java installed.
+
+Test Google Sign-In using the real admin account.
+
+Test at least two real salesman accounts and confirm data isolation.
+
+Verify the production hosting domain is authorized in Firebase Authentication.
+
+Test GPS, navigation and Excel sharing on an actual Android or iPhone.
+
+Test offline sale entry, browser closure, reconnection and duplicate prevention.
+
+Check Firebase usage and the project's actual pricing plan.
+
+Run a small controlled field pilot before expanding to all salesmen.
+
+## **What comes after Phase 4?**
+
+I would keep future work separate rather than overload the current phase.
+
+| Future phase | Possible scope                                                      | Priority                                 |
+| ------------ | ------------------------------------------------------------------- | ---------------------------------------- |
+| Phase 5      | Product catalogue, stock tracking, sales returns and credit notes   | Depends on actual inventory workflow     |
+| Phase 6      | Outstanding payment collection, customer ledger and payment history | High if shops buy on credit              |
+| Phase 7      | Salesman performance, incentives and management reporting           | After reliable sales data                |
+| Phase 8      | Notifications, automated reports and workflow integrations          | After operational requirements are clear |
+
+The most useful future business capability may be an **outstanding payment collection ledger**. Your current system records sale amount, cash, UPI and balance, but that alone does not establish how a later collection against an older outstanding sale should be recorded. That process should be defined before implementing it.
+
+**My recommendation:** freeze Phase 3.1 as a stable checkpoint, run Phase 4, then pilot it with a small number of salesmen. Do not start inventory or commission development until you have seen how the existing system performs during actual field visits.
+
+### **Current technical references**
+
+These are the official references behind the security, offline and cost requirements in the prompt:
+
+- [Firebase Security Rules unit testing](https://firebase.google.com/docs/rules/unit-tests?utm_source=chatgpt.com)
+- [Firestore offline persistence](https://firebase.google.com/docs/firestore/manage-data/enable-offline?utm_source=chatgpt.com)
+- [Firestore transactions and batched writes](https://firebase.google.com/docs/firestore/manage-data/transactions?utm_source=chatgpt.com)
+- [Firebase App Check for web](https://firebase.google.com/docs/app-check/web/recaptcha-provider?utm_source=chatgpt.com)
+- [Firestore backups and pricing](https://firebase.google.com/docs/firestore/backups?utm_source=chatgpt.com)
+- [Firestore quotas and usage](https://firebase.google.com/docs/firestore/quotas?utm_source=chatgpt.com)
+- [Firebase production launch checklist](https://firebase.google.com/support/guides/launch-checklist?utm_source=chatgpt.com)
+
+One limitation: I can research current guidance and write the implementation prompt, but I cannot inspect the private skill registry or source files inside your Google AI Studio project from this chat. The prompt therefore explicitly requires the coding agent to inspect the skills it actually has access to rather than assume or invent them.

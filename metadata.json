@@ -1,5 +1,6 @@
 {
-  "name": "Starter Workspace",
-  "description": "A clean React, TypeScript, and Tailwind CSS starter application.",
-  "requestFramePermissions": []
+  "name": "Karavali Field",
+  "description": "Every galli. Every rupee. Mobile-first distributor sales and shop location app for Bengaluru with best-of-15s GPS capture, optional Google Maps or OpenStreetMap, offline drafting, and role-based approval.",
+  "requestFramePermissions": ["geolocation", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

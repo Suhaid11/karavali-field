@@ -1,0 +1,295 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Marks a Firebase Auth UID as a distributor admin with full access.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Distributor admin or salesman account profile.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "role": { "type": "string", "enum": ["admin", "salesman"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "phone", "role", "active", "createdAt", "updatedAt"]
+    },
+    "ShopRecord": {
+      "title": "ShopRecord",
+      "description": "Retail shop with GPS location, editable address fields, photo reference, approval status, and admin-maintained route assignment UIDs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "minLength": 6, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "ownerName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 10, "maxLength": 15, "pattern": "^[0-9+\\-\\s]{10,15}$" },
+        "floorUnit": { "type": "string", "maxLength": 80 },
+        "street": { "type": "string", "maxLength": 160 },
+        "area": { "type": "string", "maxLength": 120 },
+        "landmark": { "type": "string", "maxLength": 140 },
+        "town": { "type": "string", "maxLength": 100 },
+        "pinCode": { "type": "string", "maxLength": 10 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "gpsAccuracyM": { "type": "number" },
+        "addressStatus": { "type": "string", "enum": ["resolved", "pending_geocode", "manual"] },
+        "photoUrl": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["approved", "pending_approval", "rejected"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdByRole": { "type": "string", "enum": ["admin", "salesman"] },
+        "approvedByUid": { "type": "string", "maxLength": 128 },
+        "rejectionReason": { "type": "string", "maxLength": 240 },
+        "remarks": { "type": "string", "maxLength": 500 },
+        "assignedSalesmanUids": { "type": "array", "maxItems": 50, "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "clientId",
+        "shopName",
+        "ownerName",
+        "phone",
+        "floorUnit",
+        "street",
+        "area",
+        "landmark",
+        "town",
+        "pinCode",
+        "lat",
+        "lng",
+        "gpsAccuracyM",
+        "addressStatus",
+        "photoUrl",
+        "status",
+        "createdByUid",
+        "createdByName",
+        "createdByRole",
+        "approvedByUid",
+        "rejectionReason",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ShopPhoto": {
+      "title": "ShopPhoto",
+      "description": "Compressed shop front photo stored in Firestore below 200 KB, accessible to the shop creator (active), salesmen currently assigned via routes, and admins.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png"] },
+        "dataUrl": { "type": "string", "minLength": 30, "maxLength": 275000, "pattern": "^data:image/(jpeg|png);base64,[A-Za-z0-9+/=]+$" },
+        "sizeBytes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "mimeType", "dataUrl", "sizeBytes", "createdAt", "updatedAt"]
+    },
+    "RoutePlan": {
+      "title": "RoutePlan",
+      "description": "Named delivery/sales route managed by admin, assigned to one salesman with ordered approved shops and repeating IST schedule.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "salesmanUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "salesmanName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "shopIds": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string" } },
+        "weekdays": { "type": "array", "minItems": 1, "maxItems": 7, "items": { "type": "number" } },
+        "repeat": { "type": "string", "enum": ["weekly", "fortnightly", "monthly"] },
+        "startDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "salesmanUid", "salesmanName", "shopIds", "weekdays", "repeat", "startDate", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "VisitRecord": {
+      "title": "VisitRecord",
+      "description": "Immutable-snapshot visit record capturing check-in/check-out server timestamps, GPS coordinates, distance flags, skip/no-sale reasons, and remarks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "routeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "routeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "routeDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "shopOwnerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "shopArea": { "type": "string", "maxLength": 120 },
+        "shopLat": { "type": "number" },
+        "shopLng": { "type": "number" },
+        "sequenceNumber": { "type": "number" },
+        "salesmanUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "salesmanName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "status": { "type": "string", "enum": ["open", "visited", "no_sale", "skipped"] },
+        "checkInAt": { "type": ["string", "null"], "format": "date-time" },
+        "checkInLat": { "type": ["number", "null"] },
+        "checkInLng": { "type": ["number", "null"] },
+        "checkInAccuracyM": { "type": ["number", "null"] },
+        "checkInDistanceM": { "type": ["number", "null"] },
+        "checkOutAt": { "type": ["string", "null"], "format": "date-time" },
+        "checkOutLat": { "type": ["number", "null"] },
+        "checkOutLng": { "type": ["number", "null"] },
+        "checkOutAccuracyM": { "type": ["number", "null"] },
+        "checkOutDistanceM": { "type": ["number", "null"] },
+        "flagged": { "type": "boolean" },
+        "flagReasons": { "type": "array", "maxItems": 6, "items": { "type": "string" } },
+        "flagReasonText": { "type": "string", "maxLength": 300 },
+        "skipReason": { "type": "string", "maxLength": 300 },
+        "noSaleReason": { "type": "string", "maxLength": 300 },
+        "remark": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "routeId", "routeName", "routeDate", "shopId", "shopName",
+        "shopOwnerName", "shopArea", "shopLat", "shopLng", "sequenceNumber",
+        "salesmanUid", "salesmanName", "status",
+        "checkInAt", "checkInLat", "checkInLng", "checkInAccuracyM", "checkInDistanceM",
+        "checkOutAt", "checkOutLat", "checkOutLng", "checkOutAccuracyM", "checkOutDistanceM",
+        "flagged", "flagReasons", "flagReasonText", "skipReason", "noSaleReason", "remark",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "ActiveVisitLock": {
+      "title": "ActiveVisitLock",
+      "description": "Server-enforced singleton lock ensuring a salesman can only have one open visit at a time.",
+      "type": "object",
+      "properties": {
+        "salesmanUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visitId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "routeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "startedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["salesmanUid", "visitId", "routeId", "shopId", "shopName", "startedAt"]
+    },
+    "ShopChangeLog": {
+      "title": "ShopChangeLog",
+      "description": "Immutable admin-readable audit entry logging old and new values whenever a shop is edited.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "changedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "changedByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "changedByRole": { "type": "string", "enum": ["admin", "salesman"] },
+        "changes": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "object" } },
+        "changedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "shopId", "shopName", "changedByUid", "changedByName", "changedByRole", "changes", "changedAt"]
+    },
+    "SaleEntry": {
+      "title": "SaleEntry",
+      "description": "One sale entry per visit with non-negative amounts, cash+UPI<=sale, and same-day IST edit window for salesmen.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visitId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "routeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "routeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "routeDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "shopArea": { "type": "string", "maxLength": 120 },
+        "salesmanUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "salesmanName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "product": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "quantity": { "type": "number" },
+        "saleAmount": { "type": "number" },
+        "cashAmount": { "type": "number" },
+        "upiAmount": { "type": "number" },
+        "balanceAmount": { "type": "number" },
+        "remark": { "type": "string", "maxLength": 500 },
+        "extraRemark": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "visitId", "routeId", "routeName", "routeDate",
+        "shopId", "shopName", "shopArea", "salesmanUid", "salesmanName",
+        "product", "quantity", "saleAmount", "cashAmount", "upiAmount", "balanceAmount",
+        "remark", "extraRemark", "createdAt", "updatedAt"
+      ]
+    },
+    "SaleChangeLog": {
+      "title": "SaleChangeLog",
+      "description": "Immutable admin-readable audit entry logging old and new values whenever a sale entry is created or edited.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "saleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visitId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "changedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "changedByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "changedByRole": { "type": "string", "enum": ["admin", "salesman"] },
+        "changes": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "object" } },
+        "changedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "saleId", "visitId", "shopId", "shopName", "changedByUid", "changedByName", "changedByRole", "changes", "changedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Explicit admin UID registry controlled solely by existing admins."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles (PII isolated to owner or admin)."
+    },
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Retail shops captured with GPS, address, photo reference, remarks, approval state, and route-assigned salesman UIDs."
+    },
+    "/shopPhotos/{shopId}": {
+      "schema": { "$ref": "#/entities/ShopPhoto" },
+      "description": "Compressed shop photos (<200 KB) readable by the shop creator (active), salesmen assigned via routes, and admins."
+    },
+    "/shopChangeLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ShopChangeLog" },
+      "description": "Append-only shop edit audit trail readable only by admins."
+    },
+    "/routes/{routeId}": {
+      "schema": { "$ref": "#/entities/RoutePlan" },
+      "description": "Admin-managed repeating routes with ordered approved shops and one assigned salesman."
+    },
+    "/visits/{visitId}": {
+      "schema": { "$ref": "#/entities/VisitRecord" },
+      "description": "Snapshot-preserved visits with IST today date check, shop coordinate match, server timestamps, GPS flags, skip/no-sale reasons, and remarks."
+    },
+    "/activeVisits/{userId}": {
+      "schema": { "$ref": "#/entities/ActiveVisitLock" },
+      "description": "Per-salesman lock document guaranteeing only one open visit at a time."
+    },
+    "/saleEntries/{saleId}": {
+      "schema": { "$ref": "#/entities/SaleEntry" },
+      "description": "Per-visit sale entries readable by owner or admin, editable same IST day by owner and anytime by admin."
+    },
+    "/saleChangeLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SaleChangeLog" },
+      "description": "Append-only sale edit audit trail readable only by admins."
+    }
+  }
+}
