@@ -2,13 +2,13 @@
  * Environment isolation resolver for the Karavali Field Business Suite.
  *
  * Guarantees Preview data, Emulator data, and Live data are NEVER silently mixed.
- * Target Firebase project: `karavali-feild`.
+ * Target Firebase project: `karavali-feild-route`.
  * Unrelated applet config `kinetic-surface-v4flp` is always hard-blocked.
  */
 
 export type BusinessEnvironmentMode = 'preview' | 'emulator' | 'live_disabled';
 
-export const TARGET_FIREBASE_PROJECT_ID = 'karavali-feild';
+export const TARGET_FIREBASE_PROJECT_ID = 'karavali-feild-route';
 export const FORBIDDEN_FIREBASE_PROJECT_ID = 'kinetic-surface-v4flp';
 export const DEFAULT_FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080';
 
@@ -116,7 +116,7 @@ export function resolveBusinessEnvironment(options?: {
     }
     return {
       mode: 'emulator',
-      projectId: projectId.startsWith('demo-') ? projectId : `demo-${TARGET_FIREBASE_PROJECT_ID}`,
+      projectId: projectId.startsWith('demo-') ? projectId : 'demo-karavali-feild',
       emulatorHost,
       writesAllowed: true,
       labelKey: 'envEmulator',

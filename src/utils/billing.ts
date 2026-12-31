@@ -12,9 +12,9 @@ import type {
   SalesDocument,
   SellerSnapshot,
   TaxDirection,
-} from '../businessTypes';
-import { INDIAN_STATES } from '../businessTypes';
-import { getIndiaDateString } from './routes';
+} from '../businessTypes.ts';
+import { INDIAN_STATES } from '../businessTypes.ts';
+import { getIndiaDateString } from './routes.ts';
 
 /**
  * Computes India financial year string (e.g. "2026-27") from YYYY-MM-DD date.
@@ -466,3 +466,9 @@ export function computeAgeingSummary(
   }
   return summary;
 }
+
+export function rupeesToPaise(rupees: number): number {
+  if (!Number.isFinite(rupees)) return 0;
+  return Math.round((rupees + Number.EPSILON) * 100);
+}
+

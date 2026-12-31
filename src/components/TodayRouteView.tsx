@@ -9,6 +9,7 @@ import {
   LogOut,
   Map as MapIcon,
   Navigation,
+  Receipt,
   SkipForward,
 } from 'lucide-react';
 import type { ActiveVisitLock, RoutePlan, SaleEntry, Shop, VisitRecord } from '../types';
@@ -51,6 +52,7 @@ interface TodayRouteViewProps {
     payload: VisitModalSubmitPayload,
   ) => Promise<void>;
   onOpenSale: (visit: VisitRecord, existingSale: SaleEntry | null) => void;
+  onNewInvoice?: (shop: Shop, route: RoutePlan) => void;
 }
 
 export function TodayRouteView({
@@ -62,6 +64,7 @@ export function TodayRouteView({
   activeVisitLock,
   onVisitAction,
   onOpenSale,
+  onNewInvoice,
 }: TodayRouteViewProps) {
   const todayIst = getIndiaDateString();
   const navPlatform = useMemo(() => detectNavPlatform(), []);
@@ -472,6 +475,17 @@ export function TodayRouteView({
                     >
                       <IndianRupee className="h-3.5 w-3.5" />
                       <span>{salesByVisitId[v.id] ? t.editSale : t.addSale}</span>
+                    </button>
+                  )}
+
+                  {onNewInvoice && activeRoute && (
+                    <button
+                      type="button"
+                      onClick={() => onNewInvoice(stop.shop, activeRoute)}
+                      className="min-h-[40px] px-3 rounded-xl bg-ok/15 text-ok text-xs font-semibold hover:bg-ok hover:text-white transition-colors inline-flex items-center gap-1.5"
+                    >
+                      <Receipt className="h-3.5 w-3.5" />
+                      <span>New Invoice</span>
                     </button>
                   )}
 

@@ -52,6 +52,132 @@ export interface BusinessDataset {
   auditLogs: BusinessAuditLog[];
 }
 
+export const DEFAULT_EMPTY_BUSINESS_SETTINGS: BusinessSettings = {
+  id: 'default',
+  businessName: 'Karavali Field',
+  legalName: '',
+  gstRegistered: true,
+  gstin: '',
+  stateCode: '29',
+  stateName: 'Karnataka',
+  addressLine1: '',
+  city: 'Bengaluru',
+  pinCode: '',
+  phone: '',
+  email: '',
+  fyStartMonth: 4,
+  invoicePrefix: 'KF',
+  quotationPrefix: 'QT',
+  orderPrefix: 'SO',
+  challanPrefix: 'DC',
+  creditNotePrefix: 'CN',
+  purchaseOrderPrefix: 'PO',
+  receiptPrefix: 'GRN',
+  billPrefix: 'PB',
+  debitNotePrefix: 'DN',
+  bankDetails: '',
+  upiId: '',
+  invoiceTerms: '1. Goods once sold will be taken back only against an approved Credit Note.\n2. Subject to local jurisdiction.',
+  invoiceFooter: 'Thank you for your business.',
+  allowNegativeStock: false,
+  maxSalesmanDiscountPct: 10,
+  roundOffEnabled: true,
+  updatedAtMs: Date.now(),
+};
+
+/**
+ * Clean, empty operational BusinessDataset with zero synthetic parties, items, invoices,
+ * purchases, payments, expenses, stock movements, or journals.
+ * Retains only required structural accounts (Chart of Accounts with zero opening balances),
+ * Main Warehouse, Quarantine / Damaged location, and empty Cash/UPI/Bank accounts.
+ */
+export function createEmptyBusinessDataset(nowMs: number = Date.now()): BusinessDataset {
+  const warehouses: Warehouse[] = [
+    {
+      id: 'wh_main',
+      name: 'Main Warehouse',
+      code: 'MAIN',
+      address: '',
+      isDefault: true,
+      kind: 'main',
+      active: true,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    },
+    {
+      id: 'wh_quarantine',
+      name: 'Quarantine / Damaged Stock',
+      code: 'QRN',
+      address: '',
+      isDefault: false,
+      kind: 'quarantine',
+      active: true,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    },
+  ];
+
+  const cashBankAccounts: CashBankAccount[] = [
+    {
+      id: 'cb_cash',
+      name: 'Cash in Hand',
+      kind: 'cash',
+      accountNumberMasked: '',
+      ifsc: '',
+      ledgerAccountId: 'acc_cash',
+      openingBalancePaise: 0,
+      active: true,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    },
+    {
+      id: 'cb_upi',
+      name: 'UPI Account',
+      kind: 'upi',
+      accountNumberMasked: '',
+      ifsc: '',
+      ledgerAccountId: 'acc_bank',
+      openingBalancePaise: 0,
+      active: true,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    },
+    {
+      id: 'cb_bank',
+      name: 'Bank Account',
+      kind: 'bank',
+      accountNumberMasked: '',
+      ifsc: '',
+      ledgerAccountId: 'acc_bank',
+      openingBalancePaise: 0,
+      active: true,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    },
+  ];
+
+  return {
+    settings: { ...DEFAULT_EMPTY_BUSINESS_SETTINGS, updatedAtMs: nowMs },
+    parties: [],
+    items: [],
+    warehouses,
+    salesDocs: [],
+    purchaseDocs: [],
+    payments: [],
+    expenses: [],
+    cashBankAccounts,
+    transfers: [],
+    stockMovements: [],
+    accounts: STARTER_ACCOUNTS.map((a) => ({ ...a, openingDebitPaise: 0, openingCreditPaise: 0 })),
+    journals: [],
+    sequences: [],
+    auditLogs: [],
+  };
+}
+
+/**
+ * Isolated test fixture dataset ONLY — never auto-seeded into operational screens.
+ */
 export function createSampleBusinessDataset(nowMs: number = Date.now()): BusinessDataset {
   const today = getIndiaDateString(nowMs);
   const fy = getIndianFinancialYear(today);

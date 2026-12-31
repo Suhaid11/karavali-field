@@ -14,34 +14,35 @@ import type {
   SalesDocument,
   StockMovement,
   Warehouse,
-} from '../businessTypes';
+} from '../businessTypes.ts';
 import {
   formatDocumentNumber,
   getIndianFinancialYear,
   makeSequenceId,
-} from './billing';
+} from './billing.ts';
 import {
   buildBalancedJournal,
   buildCreditNoteJournal,
   buildDebitNoteJournal,
   buildExpenseJournal,
+  buildOpeningStockJournal,
   buildPaymentJournal,
   buildPurchaseBillJournal,
   buildReversalJournal,
   buildSalesInvoiceJournal,
   buildStockAdjustmentJournal,
-} from './accounting';
+} from './accounting.ts';
 import {
   computeStockPositions,
   makeSupplierInvoiceKey,
   shouldPostStockOnPurchaseBill,
-} from './inventory';
+} from './inventory.ts';
 import {
   assertValidStatusTransition,
   computePaymentLifecycleStatus,
   type BusinessLifecycleStatus,
-} from './lifecycle';
-import { getIndiaDateString } from './routes';
+} from './lifecycle.ts';
+import { getIndiaDateString } from './routes.ts';
 
 export const BUSINESS_SCHEMA_VERSION = 1;
 
@@ -72,6 +73,7 @@ export interface IdempotencyRecord {
     | 'other_income'
     | 'stock_adjustment'
     | 'stock_transfer'
+    | 'opening_stock'
     | 'cash_transfer'
     | 'journal_reversal';
   payloadHash?: string;
@@ -111,7 +113,11 @@ export class TransactionDomainError extends Error {
     | 'invalid_status'
     | 'same_account_transfer'
     | 'same_warehouse_transfer'
-    | 'idempotency_conflict';
+    | 'idempotency_conflict'
+    | 'invalid_return_qty'
+    | 'over_return_blocked'
+    | 'non_stock_item'
+    | 'duplicate_opening_stock';
 
   constructor(code: TransactionDomainError['code'], message: string) {
     super(message);
@@ -128,7 +134,9 @@ function canonicalStringify(value: unknown): string {
     return `[${value.map(canonicalStringify).join(',')}]`;
   }
   const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj).sort();
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalStringify(obj[k])}`).join(',')}}`;
 }
 
@@ -338,23 +346,44 @@ export async function postSalesInvoiceTx(
     idempotencyKey: string;
     actorUid: string;
     actorName: string;
+    /** Optional initial Cash/UPI/Bank payments committed atomically in the same transaction */
+    initialPayments?: Array<{
+      id: string;
+      mode: PaymentRecord['mode'];
+      account: CashBankAccount;
+      amountPaise: number;
+      reference: string;
+      notes?: string;
+    }>;
     nowMs?: number;
   },
-): Promise<TxPostingResult> {
+): Promise<TxPostingResult & { paymentIds?: string[]; paymentNumbers?: string[] }> {
   const nowMs = params.nowMs ?? Date.now();
   const inv = params.invoiceDraft;
   const fy = getIndianFinancialYear(inv.docDate, params.settings.fyStartMonth);
   const idemId = sanitizeIdempotencyDocId(params.idempotencyKey);
   const invSeqId = makeSequenceId('invoice', fy);
   const jeSeqId = makeSequenceId('journal', fy);
+  const payInSeqId = makeSequenceId('payment_in', fy);
+  const initialPayments = (params.initialPayments ?? []).filter((p) => Math.round(p.amountPaise) > 0);
+  const totalInitialPaidPaise = initialPayments.reduce((s, p) => s + Math.round(p.amountPaise), 0);
+  if (totalInitialPaidPaise > inv.grandTotalPaise) {
+    throw new TransactionDomainError(
+      'overpayment',
+      `Initial payment total (${totalInitialPaidPaise}) exceeds invoice grand total (${inv.grandTotalPaise}).`,
+    );
+  }
   const payloadHash = computePayloadHash({
     id: inv.id,
     partyId: inv.partyId,
     warehouseId: inv.warehouseId,
     docDate: inv.docDate,
     grandTotalPaise: inv.grandTotalPaise,
+    convertedFromId: inv.convertedFromId ?? '',
+    initialPayments: initialPayments.map((p) => ({ mode: p.mode, accountId: p.account.id, amountPaise: Math.round(p.amountPaise) })),
     lines: inv.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, unitPricePaise: l.unitPricePaise })),
   });
+  const todayIst = getIndiaDateString(nowMs);
 
   return runner.runTransaction(async (tx) => {
     // 1. ALL READS FIRST
@@ -373,8 +402,29 @@ export async function postSalesInvoiceTx(
       assertValidStatusTransition(existingDoc.status as BusinessLifecycleStatus, 'posted', 'sales invoice');
     }
 
+    // Atomic source draft conversion guard (prevents duplicate quotation/order/challan conversion)
+    let sourceDraft: SalesDocument | null = null;
+    if (inv.convertedFromId && inv.convertedFromId !== inv.id) {
+      sourceDraft = await tx.get<SalesDocument>('salesDocuments', inv.convertedFromId);
+      if (sourceDraft) {
+        if (sourceDraft.status === 'converted') {
+          throw new TransactionDomainError(
+            'invalid_status',
+            `Source draft ${sourceDraft.id} has already been converted to an invoice.`,
+          );
+        }
+        if (sourceDraft.status !== 'draft') {
+          throw new TransactionDomainError(
+            'invalid_status',
+            `Source document ${sourceDraft.id} has status "${sourceDraft.status}" and cannot be converted.`,
+          );
+        }
+      }
+    }
+
     const invSeq = await tx.get<DocumentSequence>('documentSequences', invSeqId);
     const jeSeq = await tx.get<DocumentSequence>('documentSequences', jeSeqId);
+    const payInSeq = initialPayments.length > 0 ? await tx.get<DocumentSequence>('documentSequences', payInSeqId) : null;
 
     const trackedLines = inv.lines.filter((l) => l.trackStock && l.qty > 0);
     const uniqueItemIds = Array.from(new Set(trackedLines.map((l) => l.itemId)));
@@ -410,13 +460,10 @@ export async function postSalesInvoiceTx(
       fy,
       nowMs,
     );
-    const { docNumber: jeNumber, nextSeq: nextJeSeq } = allocateNextSequence(
-      jeSeq,
-      'journal',
-      'JE',
-      fy,
-      nowMs,
-    );
+    let currentJeSeq: DocumentSequence | null = jeSeq;
+    const invJeAlloc = allocateNextSequence(currentJeSeq, 'journal', 'JE', fy, nowMs);
+    const jeNumber = invJeAlloc.docNumber;
+    currentJeSeq = invJeAlloc.nextSeq;
 
     const runningPos = new Map<string, { qty: number; value: number; avg: number }>();
     for (const itemId of uniqueItemIds) {
@@ -463,14 +510,21 @@ export async function postSalesInvoiceTx(
       });
     });
 
+    const finalPaidPaise = totalInitialPaidPaise;
+    const finalBalancePaise = Math.max(0, inv.grandTotalPaise - finalPaidPaise);
+    const finalInvStatus =
+      finalPaidPaise > 0
+        ? (computePaymentLifecycleStatus(inv.grandTotalPaise, finalPaidPaise, inv.dueDate, todayIst) as SalesDocument['status'])
+        : 'posted';
+
     const postedInvoice: SalesDocument = {
       ...inv,
       docNumber,
       financialYear: fy,
-      status: 'posted',
+      status: finalInvStatus,
       offlineDraft: false,
-      paidPaise: 0,
-      balancePaise: inv.grandTotalPaise,
+      paidPaise: finalPaidPaise,
+      balancePaise: finalBalancePaise,
       postedAtMs: nowMs,
       updatedAtMs: nowMs,
       createdByUid: params.actorUid,
@@ -483,6 +537,50 @@ export async function postSalesInvoiceTx(
       params.actorUid,
       nowMs,
     );
+
+    // Optional atomic initial payments (Cash / UPI / Bank split collected at invoice time)
+    let currentPaySeq: DocumentSequence | null = payInSeq;
+    const paymentRecords: PaymentRecord[] = [];
+    const paymentJournals: JournalEntry[] = [];
+    initialPayments.forEach((p, idx) => {
+      const amt = Math.round(p.amountPaise);
+      const payAlloc = allocateNextSequence(currentPaySeq, 'payment_in', 'RCT', fy, nowMs + idx + 1);
+      currentPaySeq = payAlloc.nextSeq;
+      const pJeAlloc = allocateNextSequence(currentJeSeq, 'journal', 'JE', fy, nowMs + idx + 1);
+      currentJeSeq = pJeAlloc.nextSeq;
+
+      const payRec: PaymentRecord = {
+        id: p.id,
+        direction: 'in',
+        paymentNumber: payAlloc.docNumber,
+        financialYear: fy,
+        paymentDate: inv.docDate,
+        partyId: inv.partyId,
+        partyName: inv.partySnapshot.name,
+        mode: p.mode,
+        accountId: p.account.id,
+        accountName: p.account.name,
+        reference: (p.reference || '').trim(),
+        amountPaise: amt,
+        allocatedPaise: amt,
+        unallocatedAdvancePaise: 0,
+        allocations: [
+          {
+            docId: postedInvoice.id,
+            docNumber,
+            docKind: 'sales_invoice',
+            amountPaise: amt,
+          },
+        ],
+        idempotencyKey: `${params.idempotencyKey}_pay_${idx + 1}`,
+        notes: p.notes || `Collected with invoice ${docNumber}`,
+        status: 'posted',
+        createdByUid: params.actorUid,
+        createdAtMs: nowMs + idx + 1,
+      };
+      paymentRecords.push(payRec);
+      paymentJournals.push(buildPaymentJournal(payRec, pJeAlloc.docNumber, params.actorUid, nowMs + idx + 1));
+    });
 
     const idemRecord: IdempotencyRecord = {
       id: idemId,
@@ -497,7 +595,10 @@ export async function postSalesInvoiceTx(
 
     // 4. ALL WRITES LAST
     await tx.set('documentSequences', nextInvSeq.id, nextInvSeq);
-    await tx.set('documentSequences', nextJeSeq.id, nextJeSeq);
+    await tx.set('documentSequences', currentJeSeq.id, currentJeSeq);
+    if (currentPaySeq) {
+      await tx.set('documentSequences', currentPaySeq.id, currentPaySeq);
+    }
     if (existingDoc) {
       await tx.update('salesDocuments', postedInvoice.id, {
         ...postedInvoice,
@@ -511,6 +612,14 @@ export async function postSalesInvoiceTx(
         schemaVersion: BUSINESS_SCHEMA_VERSION,
         idempotencyKey: params.idempotencyKey,
         createdByUid: params.actorUid,
+        updatedByUid: params.actorUid,
+      });
+    }
+    if (sourceDraft) {
+      await tx.update('salesDocuments', sourceDraft.id, {
+        status: 'converted',
+        convertedToId: postedInvoice.id,
+        updatedAtMs: nowMs,
         updatedByUid: params.actorUid,
       });
     }
@@ -546,6 +655,34 @@ export async function postSalesInvoiceTx(
       ...journal,
       schemaVersion: BUSINESS_SCHEMA_VERSION,
     });
+    for (let i = 0; i < paymentRecords.length; i++) {
+      const pr = paymentRecords[i];
+      const pj = paymentJournals[i];
+      await tx.set('payments', pr.id, {
+        ...pr,
+        schemaVersion: BUSINESS_SCHEMA_VERSION,
+        createdByUid: params.actorUid,
+        updatedByUid: params.actorUid,
+      });
+      await tx.set('journalEntries', pj.id, {
+        ...pj,
+        schemaVersion: BUSINESS_SCHEMA_VERSION,
+      });
+      await tx.set(
+        'businessAuditLogs',
+        `aud_${pr.id}_post`,
+        makeAudit(
+          `aud_${pr.id}_post`,
+          'payment_in',
+          pr.id,
+          'posted',
+          `Posted payment_in ${pr.paymentNumber} (${pr.amountPaise} paise) with invoice ${docNumber}`,
+          params.actorUid,
+          params.actorName,
+          nowMs + i + 1,
+        ),
+      );
+    }
     await tx.set('idempotencyKeys', idemRecord.id, idemRecord);
     await tx.set(
       'businessAuditLogs',
@@ -567,6 +704,8 @@ export async function postSalesInvoiceTx(
       docId: postedInvoice.id,
       docNumber,
       journalId: journal.id,
+      paymentIds: paymentRecords.map((p) => p.id),
+      paymentNumbers: paymentRecords.map((p) => p.paymentNumber),
     };
   });
 }
@@ -798,6 +937,10 @@ export async function postCreditNoteTx(
     creditNoteDraft: SalesDocument;
     settings: BusinessSettings;
     warehouse: Warehouse;
+    /** Optional quarantine/damaged warehouse for non-saleable customer returns */
+    quarantineWarehouse?: Warehouse;
+    /** Optional prior returned quantities per itemId for over-return validation against original invoice */
+    priorReturnedQtyByItem?: Record<string, number>;
     itemFallbackCosts: Record<string, number>;
     idempotencyKey: string;
     actorUid: string;
@@ -811,6 +954,7 @@ export async function postCreditNoteTx(
   const idemId = sanitizeIdempotencyDocId(params.idempotencyKey);
   const cnSeqId = makeSequenceId('credit_note', fy);
   const jeSeqId = makeSequenceId('journal', fy);
+  const condition = note.returnCondition ?? 'saleable';
   const payloadHash = computePayloadHash({
     id: note.id,
     partyId: note.partyId,
@@ -818,6 +962,7 @@ export async function postCreditNoteTx(
     docDate: note.docDate,
     originalInvoiceId: note.originalInvoiceId ?? '',
     restockOnReturn: Boolean(note.restockOnReturn),
+    returnCondition: condition,
     grandTotalPaise: note.grandTotalPaise,
     lines: note.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, unitPricePaise: l.unitPricePaise })),
   });
@@ -835,13 +980,52 @@ export async function postCreditNoteTx(
     const cnSeq = await tx.get<DocumentSequence>('documentSequences', cnSeqId);
     const jeSeq = await tx.get<DocumentSequence>('documentSequences', jeSeqId);
 
-    const restockLines = note.restockOnReturn
-      ? note.lines.filter((l) => l.trackStock && l.qty > 0)
-      : [];
+    // Over-return protection when returning against a posted original invoice
+    if (note.originalInvoiceId) {
+      const origInv = await tx.get<SalesDocument>('salesDocuments', note.originalInvoiceId);
+      if (origInv) {
+        const origQtyByItem = new Map<string, number>();
+        for (const l of origInv.lines) {
+          origQtyByItem.set(l.itemId, roundQty((origQtyByItem.get(l.itemId) ?? 0) + l.qty));
+        }
+        const returnQtyByItem = new Map<string, number>();
+        for (const l of note.lines) {
+          if (l.qty <= 0) {
+            throw new TransactionDomainError('invalid_return_qty', `Return quantity for ${l.name} must be positive.`);
+          }
+          returnQtyByItem.set(l.itemId, roundQty((returnQtyByItem.get(l.itemId) ?? 0) + l.qty));
+        }
+        for (const [itemId, reqQty] of returnQtyByItem.entries()) {
+          const origQty = origQtyByItem.get(itemId) ?? 0;
+          const priorQty = roundQty(params.priorReturnedQtyByItem?.[itemId] ?? 0);
+          const eligibleQty = roundQty(Math.max(0, origQty - priorQty));
+          if (reqQty > eligibleQty) {
+            throw new TransactionDomainError(
+              'over_return_blocked',
+              `Return quantity (${reqQty}) exceeds eligible remaining quantity (${eligibleQty}) on invoice ${origInv.docNumber}.`,
+            );
+          }
+        }
+      }
+    }
+
+    // Determine physical destination warehouse:
+    // - saleable + restockOnReturn => target warehouse (saleable stock)
+    // - damaged / quarantine => quarantineWarehouse (never inflates saleable stock!)
+    // - lost => no stock restock
+    const isSaleableRestock = Boolean(note.restockOnReturn) && condition === 'saleable';
+    const isQuarantineRestock =
+      (condition === 'damaged' || condition === 'quarantine') && Boolean(params.quarantineWarehouse);
+    const destWarehouse = isQuarantineRestock ? params.quarantineWarehouse! : params.warehouse;
+
+    const restockLines =
+      isSaleableRestock || isQuarantineRestock
+        ? note.lines.filter((l) => l.trackStock && l.qty > 0)
+        : [];
     const uniqueItemIds = Array.from(new Set(restockLines.map((l) => l.itemId)));
     const balMap = new Map<string, StockBalanceRecord>();
     for (const itemId of uniqueItemIds) {
-      const b = await tx.get<StockBalanceRecord>('stockBalances', makeStockBalanceId(itemId, note.warehouseId));
+      const b = await tx.get<StockBalanceRecord>('stockBalances', makeStockBalanceId(itemId, destWarehouse.id));
       if (b) balMap.set(itemId, b);
     }
 
@@ -876,30 +1060,33 @@ export async function postCreditNoteTx(
       const pos = runningPos.get(line.itemId)!;
       const unitCost = pos.avg > 0 ? pos.avg : (params.itemFallbackCosts[line.itemId] ?? 0);
       const inQty = roundQty(line.qty);
-      const inValue = Math.round(inQty * unitCost);
+      const inValue = isSaleableRestock ? Math.round(inQty * unitCost) : 0;
       const nextQty = roundQty(pos.qty + inQty);
       const nextValue = Math.max(0, pos.value + inValue);
       pos.qty = nextQty;
       pos.value = nextValue;
-      pos.avg = nextQty > 0 ? Math.round(nextValue / nextQty) : unitCost;
-      restockCogsPaise += inValue;
+      pos.avg = nextQty > 0 && nextValue > 0 ? Math.round(nextValue / nextQty) : unitCost;
+      if (isSaleableRestock) {
+        restockCogsPaise += inValue;
+      }
 
       stockMoves.push({
         id: `sm_${note.id}_${idx + 1}`,
         itemId: line.itemId,
         itemName: line.name,
         sku: line.sku,
-        warehouseId: note.warehouseId,
-        warehouseName: params.warehouse.name,
+        warehouseId: destWarehouse.id,
+        warehouseName: destWarehouse.name,
         movementType: 'sale_return',
         movementDate: note.docDate,
         qtyDelta: inQty,
-        unitCostPaise: unitCost,
+        unitCostPaise: isSaleableRestock ? unitCost : 0,
         valueDeltaPaise: inValue,
         refDocType: 'credit_note',
         refDocId: note.id,
         refDocNumber: docNumber,
-        reason: `Sales Return ${docNumber}`,
+        condition,
+        reason: note.returnReason ? `Sales Return (${condition}): ${note.returnReason}` : `Sales Return ${docNumber} (${condition})`,
         createdByUid: params.actorUid,
         createdAtMs: nowMs + idx,
       });
@@ -909,6 +1096,8 @@ export async function postCreditNoteTx(
       ...note,
       docNumber,
       financialYear: fy,
+      returnCondition: condition,
+      restockOnReturn: isSaleableRestock,
       status: 'posted',
       postedAtMs: nowMs,
       updatedAtMs: nowMs,
@@ -929,14 +1118,14 @@ export async function postCreditNoteTx(
       await tx.set('stockMovements', move.id, { ...move, schemaVersion: BUSINESS_SCHEMA_VERSION });
     }
     for (const [itemId, pos] of runningPos.entries()) {
-      const balId = makeStockBalanceId(itemId, note.warehouseId);
+      const balId = makeStockBalanceId(itemId, destWarehouse.id);
       const lastMove = [...stockMoves].reverse().find((m) => m.itemId === itemId);
       const existingBal = balMap.get(itemId);
       const balRec: StockBalanceRecord = {
         id: balId,
         schemaVersion: BUSINESS_SCHEMA_VERSION,
         itemId,
-        warehouseId: note.warehouseId,
+        warehouseId: destWarehouse.id,
         qtyOnHand: pos.qty,
         avgUnitCostPaise: pos.avg,
         totalValuePaise: pos.value,
@@ -1709,6 +1898,182 @@ export async function postStockAdjustmentTx(
     } satisfies IdempotencyRecord);
 
     return { idempotentReplay: false, docId: move.id, docNumber: jeNumber, journalId: journal.id };
+  });
+}
+
+/**
+ * Atomically posts Opening Stock for an item + warehouse.
+ * - Creates an immutable `opening` StockMovement (never overwrites stockBalances blindly).
+ * - Prevents accidental duplicate opening stock for the same item + warehouse via a deterministic lock.
+ * - Posts a balanced Opening Stock journal (Dr Inventory Asset / Cr Owner's Capital) when value > 0.
+ */
+export async function postOpeningStockTx(
+  runner: TxRunner,
+  params: {
+    id: string;
+    item: BusinessItem;
+    warehouse: Warehouse;
+    qty: number;
+    unitCostPaise: number;
+    movementDate: string;
+    reason?: string;
+    idempotencyKey: string;
+    actorUid: string;
+    actorName: string;
+    nowMs?: number;
+  },
+): Promise<TxPostingResult> {
+  const nowMs = params.nowMs ?? Date.now();
+  const qty = roundQty(params.qty);
+  const unitCostPaise = Math.round(params.unitCostPaise);
+  if (qty <= 0) {
+    throw new TransactionDomainError('invalid_amount', 'Opening stock quantity must be positive.');
+  }
+  if (unitCostPaise < 0) {
+    throw new TransactionDomainError('invalid_amount', 'Opening stock unit cost cannot be negative.');
+  }
+  if (!params.item.trackStock || params.item.kind === 'service') {
+    throw new TransactionDomainError('non_stock_item', `${params.item.name} does not track stock.`);
+  }
+
+  const fy = getIndianFinancialYear(params.movementDate);
+  const idemId = sanitizeIdempotencyDocId(params.idempotencyKey);
+  const openingGuardId = sanitizeIdempotencyDocId(`open_${params.item.id}_${params.warehouse.id}`);
+  const jeSeqId = makeSequenceId('journal', fy);
+  const balId = makeStockBalanceId(params.item.id, params.warehouse.id);
+  const payloadHash = computePayloadHash({
+    itemId: params.item.id,
+    warehouseId: params.warehouse.id,
+    qty,
+    unitCostPaise,
+    movementDate: params.movementDate,
+  });
+
+  return runner.runTransaction(async (tx) => {
+    const existingIdem = await tx.get<IdempotencyRecord>('idempotencyKeys', idemId);
+    if (existingIdem) {
+      assertIdempotencyMatch(existingIdem, 'opening_stock', payloadHash, params.idempotencyKey);
+      return {
+        idempotentReplay: true,
+        docId: existingIdem.resultDocId,
+        docNumber: existingIdem.resultDocNumber,
+      };
+    }
+
+    const existingOpenGuard = await tx.get<IdempotencyRecord>('idempotencyKeys', openingGuardId);
+    if (existingOpenGuard) {
+      throw new TransactionDomainError(
+        'duplicate_opening_stock',
+        `Opening stock for ${params.item.name} in ${params.warehouse.name} has already been recorded. Use Stock Adjustment for subsequent changes.`,
+      );
+    }
+
+    const bal = await tx.get<StockBalanceRecord>('stockBalances', balId);
+    const jeSeq = await tx.get<DocumentSequence>('documentSequences', jeSeqId);
+
+    const curQty = bal ? roundQty(bal.qtyOnHand) : 0;
+    const curVal = bal ? Math.max(0, bal.totalValuePaise) : 0;
+    const valueDeltaPaise = Math.round(qty * unitCostPaise);
+    const nextQty = roundQty(curQty + qty);
+    const nextVal = Math.max(0, curVal + valueDeltaPaise);
+    const nextAvg = nextQty > 0 ? Math.round(nextVal / nextQty) : unitCostPaise;
+
+    let jeNumber = `OPEN-${params.id.slice(-6).toUpperCase()}`;
+    let journalId: string | undefined;
+    let nextJeSeq: DocumentSequence | null = null;
+    let journal: JournalEntry | null = null;
+
+    if (valueDeltaPaise > 0) {
+      const alloc = allocateNextSequence(jeSeq, 'journal', 'JE', fy, nowMs);
+      jeNumber = alloc.docNumber;
+      nextJeSeq = alloc.nextSeq;
+      journal = buildOpeningStockJournal({
+        id: `je_open_${params.id}`,
+        entryNumber: jeNumber,
+        entryDate: params.movementDate,
+        valuePaise: valueDeltaPaise,
+        description: `Opening Stock ${params.item.sku || params.item.name} (${params.warehouse.name})`,
+        actorUid: params.actorUid,
+        nowMs,
+      });
+      journalId = journal.id;
+    }
+
+    const move: StockMovement = {
+      id: `sm_open_${params.id}`,
+      itemId: params.item.id,
+      itemName: params.item.name,
+      sku: params.item.sku,
+      warehouseId: params.warehouse.id,
+      warehouseName: params.warehouse.name,
+      movementType: 'opening',
+      movementDate: params.movementDate,
+      qtyDelta: qty,
+      unitCostPaise,
+      valueDeltaPaise,
+      refDocType: 'opening_stock',
+      refDocId: params.id,
+      refDocNumber: jeNumber,
+      reason: params.reason?.trim() || 'Opening stock entry',
+      createdByUid: params.actorUid,
+      createdAtMs: nowMs,
+    };
+
+    if (nextJeSeq && journal) {
+      await tx.set('documentSequences', nextJeSeq.id, nextJeSeq);
+      await tx.set('journalEntries', journal.id, { ...journal, schemaVersion: BUSINESS_SCHEMA_VERSION });
+    }
+    await tx.set('stockMovements', move.id, { ...move, schemaVersion: BUSINESS_SCHEMA_VERSION });
+    const balRec: StockBalanceRecord = {
+      id: balId,
+      schemaVersion: BUSINESS_SCHEMA_VERSION,
+      itemId: params.item.id,
+      warehouseId: params.warehouse.id,
+      qtyOnHand: nextQty,
+      avgUnitCostPaise: nextAvg,
+      totalValuePaise: nextVal,
+      lastMovementId: move.id,
+      updatedAtMs: nowMs,
+      updatedByUid: params.actorUid,
+    };
+    if (bal) {
+      await tx.update('stockBalances', balId, { ...balRec });
+    } else {
+      await tx.set('stockBalances', balId, { ...balRec, createdByUid: params.actorUid });
+    }
+
+    const idemRec: IdempotencyRecord = {
+      id: idemId,
+      key: params.idempotencyKey,
+      opType: 'opening_stock',
+      payloadHash,
+      resultDocId: move.id,
+      resultDocNumber: jeNumber,
+      createdByUid: params.actorUid,
+      createdAtMs: nowMs,
+    };
+    await tx.set('idempotencyKeys', idemId, idemRec);
+    await tx.set('idempotencyKeys', openingGuardId, {
+      ...idemRec,
+      id: openingGuardId,
+      key: `open_${params.item.id}_${params.warehouse.id}`,
+    });
+    await tx.set(
+      'businessAuditLogs',
+      `aud_open_${params.id}`,
+      makeAudit(
+        `aud_open_${params.id}`,
+        'opening_stock',
+        move.id,
+        'posted',
+        `Opening stock ${qty} ${params.item.unit} of ${params.item.name} in ${params.warehouse.name}`,
+        params.actorUid,
+        params.actorName,
+        nowMs,
+      ),
+    );
+
+    return { idempotentReplay: false, docId: move.id, docNumber: jeNumber, journalId };
   });
 }
 

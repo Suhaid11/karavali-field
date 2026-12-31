@@ -7,6 +7,7 @@ export interface ShopValidationErrors {
   phone?: string;
   pinCode?: string;
   location?: string;
+  routeId?: string;
 }
 
 export function generateClientId(prefix = 'shop'): string {
@@ -16,20 +17,26 @@ export function generateClientId(prefix = 'shop'): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function validateShopDraft(draft: ShopDraft): ShopValidationErrors {
+export function validateShopDraft(
+  draft: ShopDraft,
+  options?: { requireRoute?: boolean },
+): ShopValidationErrors {
   const errors: ShopValidationErrors = {};
   const name = draft.shopName.trim();
   const owner = draft.ownerName.trim();
-  const digits = normalizePhone(draft.phone);
+  const phoneRaw = draft.phone.trim();
+  const digits = normalizePhone(phoneRaw);
   const pin = draft.pinCode.trim();
 
   if (name.length < 2 || name.length > 120) {
     errors.shopName = 'required_shop_name';
   }
-  if (owner.length < 2 || owner.length > 100) {
+  // Phase 5.5: ownerName and phone are optional for rapid mobile shop capture,
+  // validated only when provided.
+  if (owner.length > 0 && (owner.length < 2 || owner.length > 100)) {
     errors.ownerName = 'required_owner_name';
   }
-  if (digits.length < 10 || digits.length > 13) {
+  if (phoneRaw.length > 0 && (digits.length < 10 || digits.length > 13)) {
     errors.phone = 'invalid_phone';
   }
   if (pin.length > 0 && !/^\d{6}$/.test(pin)) {
@@ -37,6 +44,9 @@ export function validateShopDraft(draft: ShopDraft): ShopValidationErrors {
   }
   if (!isValidCoordinates(draft.lat, draft.lng) || (draft.lat === 0 && draft.lng === 0)) {
     errors.location = 'required_location';
+  }
+  if (options?.requireRoute && !(draft.routeId || '').trim()) {
+    errors.routeId = 'required_route';
   }
 
   return errors;
@@ -60,6 +70,11 @@ export function sanitizeShopDraftForSave(draft: ShopDraft): ShopDraft {
     gpsAccuracyM: Math.max(0, Math.min(50000, Math.round(draft.gpsAccuracyM))),
     photoUrl: draft.photoUrl.trim().slice(0, 300),
     remarks: (draft.remarks || '').trim().slice(0, 500),
+    routeId: (draft.routeId || '').trim().slice(0, 128) || undefined,
+    displayAddress: (draft.displayAddress || '').trim().slice(0, 260) || undefined,
+    state: (draft.state || '').trim().slice(0, 80) || undefined,
+    placeCategory: (draft.placeCategory || '').trim().slice(0, 80) || undefined,
+    mapFeatureId: (draft.mapFeatureId || '').trim().slice(0, 120) || undefined,
   };
 }
 

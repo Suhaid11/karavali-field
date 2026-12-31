@@ -40,6 +40,7 @@ import {
   postCreditNoteTx,
   postDebitNoteTx,
   postExpenseTx,
+  postOpeningStockTx,
   postPaymentTx,
   postPurchaseBillTx,
   postSalesInvoiceTx,
@@ -103,7 +104,7 @@ export function classifyFirestoreLoadError(
   ) {
     return new BusinessLoadError(
       'emulator_unavailable',
-      `Firestore Emulator unreachable at ${env.emulatorHost ?? '127.0.0.1:8080'} (${env.projectId}). Start the local Emulator (Java 21+) or switch to Preview data (local).`,
+      `Firestore Emulator unreachable at ${env.emulatorHost ?? '127.0.0.1:8080'} (${env.projectId}). Start the local Emulator (JDK 25+) or switch to Preview data (local).`,
       { cause: err },
     );
   }
@@ -243,6 +244,26 @@ export class FirestoreBusinessRepository implements BusinessRepository {
     this.env = env;
   }
 
+  private static stripUndefinedForFirestore(value: unknown): unknown {
+    if (Array.isArray(value)) {
+      return value.map((v) => FirestoreBusinessRepository.stripUndefinedForFirestore(v));
+    }
+    if (value && typeof value === 'object') {
+      const proto = Object.getPrototypeOf(value);
+      if (proto !== Object.prototype && proto !== null) {
+        return value;
+      }
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (v !== undefined) {
+          out[k] = FirestoreBusinessRepository.stripUndefinedForFirestore(v);
+        }
+      }
+      return out;
+    }
+    return value;
+  }
+
   private createTxRunner(): TxRunner {
     return {
       runTransaction: async <R,>(fn: (tx: TxAdapter) => Promise<R>): Promise<R> => {
@@ -254,7 +275,7 @@ export class FirestoreBusinessRepository implements BusinessRepository {
               return snap.exists() ? (snap.data() as T) : null;
             },
             set: async <T,>(colName: string, id: string, data: T): Promise<void> => {
-              const rec = data as Record<string, unknown>;
+              const rec = FirestoreBusinessRepository.stripUndefinedForFirestore(data) as Record<string, unknown>;
               const actorUid =
                 typeof rec.updatedByUid === 'string' && rec.updatedByUid
                   ? rec.updatedByUid
@@ -271,8 +292,9 @@ export class FirestoreBusinessRepository implements BusinessRepository {
               });
             },
             update: async (colName: string, id: string, patch: Record<string, unknown>): Promise<void> => {
+              const cleanPatch = FirestoreBusinessRepository.stripUndefinedForFirestore(patch) as Record<string, unknown>;
               fsTx.update(doc(this.firestore, colName, id), {
-                ...patch,
+                ...cleanPatch,
                 updatedAt: serverTimestamp(),
               });
             },
@@ -532,6 +554,8 @@ export class FirestoreBusinessRepository implements BusinessRepository {
     creditNoteDraft: SalesDocument;
     settings: BusinessSettings;
     warehouse: Warehouse;
+    quarantineWarehouse?: Warehouse;
+    priorReturnedQtyByItem?: Record<string, number>;
     itemFallbackCosts: Record<string, number>;
     idempotencyKey: string;
     actorUid: string;
@@ -596,6 +620,22 @@ export class FirestoreBusinessRepository implements BusinessRepository {
     nowMs?: number;
   }): Promise<TxPostingResult> {
     return postCashTransferTx(this.createTxRunner(), params);
+  }
+
+  postOpeningStock(params: {
+    id: string;
+    item: BusinessItem;
+    warehouse: Warehouse;
+    qty: number;
+    unitCostPaise: number;
+    movementDate: string;
+    reason?: string;
+    idempotencyKey: string;
+    actorUid: string;
+    actorName: string;
+    nowMs?: number;
+  }): Promise<TxPostingResult> {
+    return postOpeningStockTx(this.createTxRunner(), params);
   }
 
   postStockAdjustment(params: {

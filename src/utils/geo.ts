@@ -1,4 +1,4 @@
-import type { NearbyDuplicate, Shop } from '../types';
+import type { NearbyDuplicate, Shop } from '../types.ts';
 
 export const GPS_RETRY_ACCURACY_THRESHOLD_M = 20;
 export const GPS_WATCH_DURATION_MS = 15000;

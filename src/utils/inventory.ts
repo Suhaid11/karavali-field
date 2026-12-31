@@ -3,7 +3,7 @@ import type {
   PurchaseDocument,
   StockMovement,
   Warehouse,
-} from '../businessTypes';
+} from '../businessTypes.ts';
 
 export interface StockPosition {
   itemId: string;
@@ -67,7 +67,10 @@ export function computeStockPositions(movements: StockMovement[]): StockPosition
     } else if (delta < 0) {
       const outQty = Math.abs(delta);
       const costToUse = pos.avgUnitCostPaise > 0 ? pos.avgUnitCostPaise : m.unitCostPaise;
-      const outValue = Math.round(outQty * costToUse);
+      const outValue =
+        m.movementType === 'purchase_return' && m.valueDeltaPaise < 0
+          ? Math.abs(m.valueDeltaPaise)
+          : Math.round(outQty * costToUse);
       const nextQty = roundQty(pos.qtyOnHand - outQty);
       pos.qtyOnHand = nextQty;
       pos.totalValuePaise = nextQty <= 0 ? 0 : Math.max(0, pos.totalValuePaise - outValue);

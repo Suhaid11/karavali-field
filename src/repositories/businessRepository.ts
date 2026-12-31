@@ -72,6 +72,8 @@ export interface BusinessRepository {
     creditNoteDraft: SalesDocument;
     settings: BusinessSettings;
     warehouse: Warehouse;
+    quarantineWarehouse?: Warehouse;
+    priorReturnedQtyByItem?: Record<string, number>;
     itemFallbackCosts: Record<string, number>;
     idempotencyKey: string;
     actorUid: string;
@@ -122,6 +124,20 @@ export interface BusinessRepository {
     amountPaise: number;
     reference: string;
     notes: string;
+    idempotencyKey: string;
+    actorUid: string;
+    actorName: string;
+    nowMs?: number;
+  }): Promise<TxPostingResult>;
+
+  postOpeningStock(params: {
+    id: string;
+    item: BusinessItem;
+    warehouse: Warehouse;
+    qty: number;
+    unitCostPaise: number;
+    movementDate: string;
+    reason?: string;
     idempotencyKey: string;
     actorUid: string;
     actorName: string;

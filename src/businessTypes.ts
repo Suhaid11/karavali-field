@@ -72,6 +72,8 @@ export interface BusinessSettings {
   bankDetails: string;
   upiId: string;
   allowNegativeStock: boolean;
+  /** Maximum percentage discount a salesman may apply without Admin override (0-100) */
+  maxSalesmanDiscountPct?: number;
   roundOffEnabled: boolean;
   updatedAtMs: number;
 }
@@ -102,6 +104,9 @@ export interface Party {
   updatedAtMs: number;
 }
 
+export type WarehouseKind = 'main' | 'salesman' | 'quarantine' | 'other';
+export type ReturnStockCondition = 'saleable' | 'damaged' | 'quarantine' | 'lost';
+
 export interface BusinessItem {
   id: string;
   kind: ItemKind;
@@ -117,9 +122,12 @@ export interface BusinessItem {
   sellingPricePaise: number;
   /** Admin-only — never exposed to salesmen */
   purchaseCostPaise: number;
+  defaultDiscountPct?: number;
+  priceTaxMode?: PriceTaxMode;
   trackStock: boolean;
   minStock: number;
   defaultWarehouseId: string;
+  remarks?: string;
   active: boolean;
   createdAtMs: number;
   updatedAtMs: number;
@@ -131,6 +139,9 @@ export interface Warehouse {
   code: string;
   address: string;
   isDefault: boolean;
+  kind?: WarehouseKind;
+  assignedSalesmanUid?: string;
+  assignedSalesmanName?: string;
   active: boolean;
   createdAtMs: number;
   updatedAtMs: number;
@@ -145,6 +156,7 @@ export interface DocLineItem {
   unit: string;
   qty: number;
   unitPricePaise: number;
+  defaultUnitPricePaise?: number;
   discountPct: number;
   discountFlatPaise: number;
   gstClassification: GstClassification;
@@ -209,6 +221,7 @@ export interface SalesDocument {
   lines: DocLineItem[];
   subtotalPaise: number;
   lineDiscountPaise: number;
+  invoiceDiscountPct?: number;
   invoiceDiscountPaise: number;
   taxableTotalPaise: number;
   cgstTotalPaise: number;
@@ -225,11 +238,16 @@ export interface SalesDocument {
   convertedToId?: string;
   originalInvoiceId?: string;
   restockOnReturn?: boolean;
+  returnReason?: string;
+  returnCondition?: ReturnStockCondition;
   /** Field sales integration links to prevent double counting */
   linkedVisitId?: string;
   linkedSaleEntryId?: string;
   salesmanUid?: string;
   salesmanName?: string;
+  routeId?: string;
+  routeName?: string;
+  shopId?: string;
   offlineDraft?: boolean;
   isPosSale?: boolean;
   createdByUid: string;
@@ -394,6 +412,7 @@ export interface StockMovement {
   refDocId: string;
   refDocNumber: string;
   transferPairId?: string;
+  condition?: ReturnStockCondition;
   reason: string;
   createdByUid: string;
   createdAtMs: number;
@@ -437,6 +456,7 @@ export interface JournalEntry {
     | 'payment_out'
     | 'expense'
     | 'other_income'
+    | 'opening_stock'
     | 'stock_adjustment'
     | 'cash_transfer'
     | 'manual'

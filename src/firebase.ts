@@ -1,18 +1,43 @@
-import { initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 
-const firebaseConfig = {
-  apiKey: 'AIzaSyDTn5xAUbGS0h7Kq5Kykwi2nmQ2KySTHJU',
-  authDomain: 'karavali-feild.firebaseapp.com',
-  projectId: 'karavali-feild',
-  storageBucket: 'karavali-feild.firebasestorage.app',
-  messagingSenderId: '919565364742',
-  appId: '1:919565364742:web:06cd52b9ca619ce4f95d87',
-  measurementId: 'G-DKF3KT055L',
+const FORBIDDEN_FIREBASE_PROJECT_ID = 'kinetic-surface-v4flp';
+
+function readBuildEnv(key: string): string | undefined {
+  if (typeof import.meta === 'undefined' || !import.meta.env) return undefined;
+  const val = (import.meta.env as Record<string, string | undefined>)[key];
+  return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
+}
+
+const DEFAULT_FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyBVoFY6TIaXkuOJSDFF-Bcib_9PnNREhOg',
+  authDomain: 'karavali-feild-route.firebaseapp.com',
+  projectId: 'karavali-feild-route',
+  storageBucket: 'karavali-feild-route.firebasestorage.app',
+  messagingSenderId: '954577863974',
+  appId: '1:954577863974:web:f0b6fe0bf77ef4c3d06de7',
+  measurementId: 'G-9BLL1FH1JF',
+} as const;
+
+export const firebaseConfig = {
+  apiKey: readBuildEnv('VITE_FIREBASE_API_KEY') ?? DEFAULT_FIREBASE_CONFIG.apiKey,
+  authDomain: readBuildEnv('VITE_FIREBASE_AUTH_DOMAIN') ?? DEFAULT_FIREBASE_CONFIG.authDomain,
+  projectId: readBuildEnv('VITE_FIREBASE_PROJECT_ID') ?? DEFAULT_FIREBASE_CONFIG.projectId,
+  storageBucket: readBuildEnv('VITE_FIREBASE_STORAGE_BUCKET') ?? DEFAULT_FIREBASE_CONFIG.storageBucket,
+  messagingSenderId:
+    readBuildEnv('VITE_FIREBASE_MESSAGING_SENDER_ID') ?? DEFAULT_FIREBASE_CONFIG.messagingSenderId,
+  appId: readBuildEnv('VITE_FIREBASE_APP_ID') ?? DEFAULT_FIREBASE_CONFIG.appId,
+  measurementId: readBuildEnv('VITE_FIREBASE_MEASUREMENT_ID') ?? DEFAULT_FIREBASE_CONFIG.measurementId,
 };
 
-const app = initializeApp(firebaseConfig);
+if (firebaseConfig.projectId === FORBIDDEN_FIREBASE_PROJECT_ID) {
+  throw new Error(
+    `Refusing to initialize browser Firebase SDK against forbidden project "${FORBIDDEN_FIREBASE_PROJECT_ID}".`,
+  );
+}
+
+const app = getApps().some((a) => a.name === '[DEFAULT]') ? getApp() : initializeApp(firebaseConfig);
 
 export const db = getFirestore(app);
 export const auth = getAuth(app);
@@ -80,4 +105,8 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-export const BOOTSTRAP_ADMIN_EMAIL = 'mohdsuhaid5786@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAIL: string =
+  (typeof import.meta !== 'undefined' &&
+    typeof (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_BOOTSTRAP_ADMIN_EMAIL === 'string' &&
+    (import.meta as { env?: Record<string, string | undefined> }).env!.VITE_BOOTSTRAP_ADMIN_EMAIL!.trim()) ||
+  '';

@@ -39,6 +39,13 @@ export interface Shop {
   approvedByUid: string;
   rejectionReason: string;
   remarks?: string;
+  /** Primary route assigned to this shop (e.g., chosen during quick mobile Add Shop) */
+  routeId?: string;
+  /** Optional reverse-geocoded metadata (never blocks saving if absent) */
+  displayAddress?: string;
+  state?: string;
+  placeCategory?: string;
+  mapFeatureId?: string;
   createdAtMs: number;
   updatedAtMs: number;
   offlinePending?: boolean;
@@ -145,6 +152,11 @@ export interface ShopDraft {
   addressStatus: AddressStatus;
   photoUrl: string;
   remarks?: string;
+  routeId?: string;
+  displayAddress?: string;
+  state?: string;
+  placeCategory?: string;
+  mapFeatureId?: string;
   /** Temporary local compressed data URL before uploading online */
   localPhotoDataUrl?: string;
 }

@@ -1,18 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
   BookOpen,
   Briefcase,
   CreditCard,
+  FileSpreadsheet,
   Loader2,
   Package,
   Receipt,
   RefreshCw,
-  RotateCcw,
   Settings,
   ShoppingBag,
   ShoppingCart,
+  Sparkles,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -38,14 +39,17 @@ import {
   writeStoredBusinessEnvChoice,
   type BusinessEnvInfo,
 } from '../../utils/businessEnv';
+import { countSyntheticRecords, runSafeSampleDataCleanup } from '../../utils/sampleDataCleanup';
+import type { ImportTemplateKind } from '../../utils/masterDataImport';
 import { BusinessAnalyticsView } from './BusinessAnalyticsView';
 import { SalesBillingView } from './SalesBillingView';
 import { QuickPosView } from './QuickPosView';
-import { PurchasesInventoryView } from './PurchasesInventoryView';
+import { PurchasesInventoryView, type InventorySubTab } from './PurchasesInventoryView';
 import { PartiesView } from './PartiesView';
 import { ExpensesPaymentsView } from './ExpensesPaymentsView';
 import { AccountingGstView } from './AccountingGstView';
 import { BusinessSettingsView } from './BusinessSettingsView';
+import { MasterDataImportModal } from './MasterDataImportModal';
 
 export type BusinessSection =
   | 'overview'
@@ -89,6 +93,16 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   });
 }
 
+function downloadJsonFile(filename: string, payload: unknown): void {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 export function BusinessSuiteView({
   lang,
   shops,
@@ -102,6 +116,7 @@ export function BusinessSuiteView({
 }: BusinessSuiteViewProps) {
   const bt = BUSINESS_TRANSLATIONS[lang] ?? BUSINESS_TRANSLATIONS.en;
   const [section, setSection] = useState<BusinessSection>('overview');
+  const [invInitialTab, setInvInitialTab] = useState<InventorySubTab>('items');
   const [envMode, setEnvMode] = useState<'preview' | 'emulator'>(() => readStoredBusinessEnvChoice());
   const [dataset, setDataset] = useState<BusinessDataset | null>(null);
   const [loadedScopeKey, setLoadedScopeKey] = useState<string>('');
@@ -109,7 +124,9 @@ export function BusinessSuiteView({
   const [saving, setSaving] = useState<boolean>(false);
   const [repoError, setRepoError] = useState<string | null>(null);
   const [repoErrorCode, setRepoErrorCode] = useState<BusinessLoadErrorCode | null>(null);
+  const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const [importKind, setImportKind] = useState<ImportTemplateKind | null>(null);
   const savingRef = useRef<boolean>(false);
 
   const scopeKey = `${envMode}:${actorUid}`;
@@ -132,7 +149,6 @@ export function BusinessSuiteView({
 
   useEffect(() => {
     let cancelled = false;
-    // Immediately clear prior environment/account dataset to prevent any cross-scope leakage.
     setDataset(null);
     setLoadedScopeKey('');
     setRepoError(repoInit.initError);
@@ -190,6 +206,13 @@ export function BusinessSuiteView({
     setEnvMode(nextMode);
   };
 
+  const refreshDataset = useCallback(async () => {
+    if (!repoInit.repo) return;
+    const fresh = await repoInit.repo.loadFullDataset();
+    setDataset(fresh);
+    setLoadedScopeKey(scopeKey);
+  }, [repoInit, scopeKey]);
+
   const handleUpdateDataset = async (next: BusinessDataset) => {
     if (!repoInit.repo || !dataset || loadedScopeKey !== scopeKey || savingRef.current) {
       return;
@@ -212,24 +235,43 @@ export function BusinessSuiteView({
     }
   };
 
-  const handleReset = async () => {
-    if (!repoInit.repo || envMode !== 'preview' || savingRef.current) return;
+  const handleSafeCleanup = async () => {
+    if (!repoInit.repo || !dataset || envMode !== 'preview' || savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
     setRepoError(null);
+    setCleanupNotice(null);
     try {
-      const fresh = await repoInit.repo.resetSampleDataset();
-      setDataset(fresh);
-      setLoadedScopeKey(scopeKey);
-    } catch (err) {
-      setRepoError(
-        err instanceof Error ? err.message : 'Unable to reset sample dataset.',
+      const result = runSafeSampleDataCleanup(
+        { shops, routes, visits, sales: saleEntries, shopLogs: [], saleLogs: [] },
+        dataset,
       );
+      downloadJsonFile(`${result.manifest.manifestId}_recovery_snapshot.json`, result.snapshot);
+      downloadJsonFile(`${result.manifest.manifestId}_cleanup_manifest.json`, result.manifest);
+      await repoInit.repo.commitDatasetChange(dataset, result.cleanedBusiness, actorUid);
+      setDataset(result.cleanedBusiness);
+      setLoadedScopeKey(scopeKey);
+      setCleanupNotice(
+        `Removed ${result.manifest.totalRemovedSynthetic} verified synthetic record(s); preserved ${result.manifest.totalPreservedUserRecords} user record(s). Recovery snapshot & manifest exported.`,
+      );
+    } catch (err) {
+      setRepoError(err instanceof Error ? err.message : 'Safe cleanup failed.');
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
   };
+
+  const syntheticCount = useMemo(
+    () =>
+      dataset
+        ? countSyntheticRecords(
+            { shops, routes, visits, sales: saleEntries, shopLogs: [], saleLogs: [] },
+            dataset,
+          ).businessSynthetic
+        : 0,
+    [dataset, shops, routes, visits, saleEntries],
+  );
 
   const salesByVisitId = useMemo(() => {
     const map: Record<string, SaleEntry> = {};
@@ -258,11 +300,13 @@ export function BusinessSuiteView({
   ];
 
   const activeEnvLabel = envInfo ? bt[envInfo.labelKey] : bt.envEmulator;
-  const isReadyDataset = !loading && dataset !== null && loadedScopeKey === scopeKey;
+  const isReadyDataset = !loading && dataset !== null && loadedScopeKey === scopeKey && repoInit.repo !== null;
+  // Emulator official posting stays explicitly gated until Java 21+ Emulator verification passes
+  const postingDisabled = envMode === 'emulator';
 
   return (
     <div className="mx-auto w-full max-w-[1440px] overflow-x-hidden px-3 py-4 pb-20 sm:px-6 lg:pb-6 space-y-4">
-      {/* Header banner (clean, unboxed metadata) */}
+      {/* Header banner */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3 print:hidden">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -271,11 +315,19 @@ export function BusinessSuiteView({
           </div>
           <p className="mt-0.5 text-xs text-ink-muted break-words">
             {bt.businessSubtitle} · <span className="font-semibold text-ink">{activeEnvLabel}</span>
-            {envMode === 'preview' ? ` · ${bt.sampleModeNotice}` : ` · ${bt.emulatorDraftOnlyNotice}`}
+            {envMode === 'preview' ? ` · Clean Local Workspace` : ` · ${bt.emulatorDraftOnlyNotice}`}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="hidden text-[11px] text-warn xl:inline">{bt.releaseGateNote}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={!isReadyDataset}
+            onClick={() => setImportKind('items')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-surface-muted disabled:opacity-40"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5 text-brand" />
+            Import Excel/CSV
+          </button>
           <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
             <span className="sr-only">{bt.envSelectorLabel}</span>
             <select
@@ -295,19 +347,89 @@ export function BusinessSuiteView({
               {bt.savingData}
             </span>
           )}
-          {envMode === 'preview' && (
+          {envMode === 'preview' && syntheticCount > 0 && (
             <button
               type="button"
               disabled={saving || loading}
-              onClick={handleReset}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-surface-muted whitespace-nowrap disabled:opacity-60"
+              onClick={handleSafeCleanup}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-warn/40 bg-warn-soft px-2.5 py-1.5 text-xs font-medium text-warn whitespace-nowrap disabled:opacity-60"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              {bt.resetSampleData}
+              <Sparkles className="h-3.5 w-3.5" />
+              Clean {syntheticCount} Synthetic
             </button>
           )}
         </div>
       </div>
+
+      {/* Admin Quick-Action Operations Bar */}
+      {isReadyDataset && (
+        <div className="flex flex-wrap items-center gap-1.5 print:hidden">
+          <button
+            type="button"
+            onClick={() => setSection('parties')}
+            className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:border-brand"
+          >
+            + Add Party
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setInvInitialTab('items');
+              setSection('inventory');
+            }}
+            className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:border-brand"
+          >
+            + Add Item
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setInvInitialTab('opening');
+              setSection('inventory');
+            }}
+            className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:border-brand"
+          >
+            + Opening Stock
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection('purchases')}
+            className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:border-brand"
+          >
+            + New Purchase
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setInvInitialTab('allocate');
+              setSection('inventory');
+            }}
+            className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-brand hover:bg-brand-soft"
+          >
+            + Assign Stock to Salesman
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection('sales')}
+            className="rounded-lg bg-brand px-2.5 py-1 text-xs font-semibold text-white hover:bg-brand-hover"
+          >
+            + New Invoice
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection('payments')}
+            className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:border-brand"
+          >
+            + Record Payment
+          </button>
+        </div>
+      )}
+
+      {cleanupNotice && (
+        <div className="rounded-xl border border-ok/30 bg-ok-soft px-4 py-2.5 text-xs text-ok print:hidden">
+          {cleanupNotice}
+        </div>
+      )}
 
       {repoError && (
         <div
@@ -418,7 +540,7 @@ export function BusinessSuiteView({
               <Loader2 className="h-5 w-5 animate-spin text-brand" />
               <span>{bt.loadingData}</span>
             </div>
-          ) : !isReadyDataset || !dataset ? (
+          ) : !isReadyDataset || !dataset || !repoInit.repo ? (
             <div
               data-testid="biz-empty-unavailable"
               data-error-code={repoErrorCode ?? 'unknown'}
@@ -458,79 +580,102 @@ export function BusinessSuiteView({
               {section === 'sales' && (
                 <SalesBillingView
                   dataset={dataset}
+                  repo={repoInit.repo}
                   fieldSales={saleEntries}
                   actorUid={actorUid}
                   actorName={actorName}
+                  postingDisabled={postingDisabled}
                   bt={bt}
                   onUpdateDataset={handleUpdateDataset}
+                  onRefreshDataset={refreshDataset}
                 />
               )}
               {section === 'pos' && (
                 <QuickPosView
                   dataset={dataset}
+                  repo={repoInit.repo}
                   actorUid={actorUid}
                   actorName={actorName}
+                  postingDisabled={postingDisabled}
                   bt={bt}
-                  onUpdateDataset={handleUpdateDataset}
+                  onRefreshDataset={refreshDataset}
                 />
               )}
               {section === 'purchases' && (
                 <PurchasesInventoryView
                   mode="purchases"
                   dataset={dataset}
+                  repo={repoInit.repo}
+                  users={users}
                   actorUid={actorUid}
                   actorName={actorName}
+                  postingDisabled={postingDisabled}
                   bt={bt}
-                  onUpdateDataset={handleUpdateDataset}
+                  onRefreshDataset={refreshDataset}
+                  onOpenImport={(k) => setImportKind(k)}
                 />
               )}
               {section === 'inventory' && (
                 <PurchasesInventoryView
+                  key={`inv_${invInitialTab}`}
                   mode="inventory"
+                  initialInvTab={invInitialTab}
                   dataset={dataset}
+                  repo={repoInit.repo}
+                  users={users}
                   actorUid={actorUid}
                   actorName={actorName}
+                  postingDisabled={postingDisabled}
                   bt={bt}
-                  onUpdateDataset={handleUpdateDataset}
+                  onRefreshDataset={refreshDataset}
+                  onOpenImport={(k) => setImportKind(k)}
                 />
               )}
               {section === 'parties' && (
                 <PartiesView
                   dataset={dataset}
+                  repo={repoInit.repo}
                   shops={shops}
                   actorUid={actorUid}
                   actorName={actorName}
                   bt={bt}
-                  onUpdateDataset={handleUpdateDataset}
+                  onRefreshDataset={refreshDataset}
+                  onOpenImport={(k) => setImportKind(k)}
                 />
               )}
               {section === 'expenses' && (
                 <ExpensesPaymentsView
                   mode="expenses"
                   dataset={dataset}
+                  repo={repoInit.repo}
                   actorUid={actorUid}
                   actorName={actorName}
+                  postingDisabled={postingDisabled}
                   bt={bt}
-                  onUpdateDataset={handleUpdateDataset}
+                  onRefreshDataset={refreshDataset}
                 />
               )}
               {section === 'payments' && (
                 <ExpensesPaymentsView
                   mode="payments"
                   dataset={dataset}
+                  repo={repoInit.repo}
                   actorUid={actorUid}
                   actorName={actorName}
+                  postingDisabled={postingDisabled}
                   bt={bt}
-                  onUpdateDataset={handleUpdateDataset}
+                  onRefreshDataset={refreshDataset}
                 />
               )}
               {section === 'accounting' && (
                 <AccountingGstView
                   dataset={dataset}
+                  repo={repoInit.repo}
                   actorUid={actorUid}
                   actorName={actorName}
+                  postingDisabled={postingDisabled}
                   bt={bt}
-                  onUpdateDataset={handleUpdateDataset}
+                  onRefreshDataset={refreshDataset}
                 />
               )}
               {section === 'settings' && (
@@ -539,12 +684,26 @@ export function BusinessSuiteView({
                   envInfo={envInfo}
                   bt={bt}
                   onUpdateDataset={handleUpdateDataset}
+                  onSafeCleanup={envMode === 'preview' ? handleSafeCleanup : undefined}
                 />
               )}
             </div>
           )}
         </section>
       </div>
+
+      {importKind && dataset && repoInit.repo && (
+        <MasterDataImportModal
+          initialKind={importKind}
+          dataset={dataset}
+          repo={repoInit.repo}
+          actorUid={actorUid}
+          actorName={actorName}
+          postingDisabled={postingDisabled}
+          onRefreshDataset={refreshDataset}
+          onClose={() => setImportKind(null)}
+        />
+      )}
     </div>
   );
 }

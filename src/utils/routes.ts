@@ -1,5 +1,5 @@
-import type { RoutePlan, RouteRepeat, Shop, VisitFlagReason, VisitRecord } from '../types';
-import { haversineDistanceM, isValidCoordinates } from './geo';
+import type { RoutePlan, RouteRepeat, Shop, VisitFlagReason, VisitRecord } from '../types.ts';
+import { haversineDistanceM, isValidCoordinates } from './geo.ts';
 
 export const INDIA_TIMEZONE = 'Asia/Kolkata';
 export const VISIT_MAX_DISTANCE_M = 100;

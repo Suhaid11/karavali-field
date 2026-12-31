@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PreviewBusinessRepository } from '../repositories/previewBusinessRepository';
 import { createBusinessRepository } from '../repositories/createBusinessRepository';
-import { BIZ_KEYS } from './businessStore';
+import { BIZ_KEYS, saveBusinessDataset } from './businessStore';
+import { createSampleBusinessDataset } from '../data/sampleBusinessData';
 import {
   assertWritesAllowedForEnv,
   BIZ_ENV_PREF_KEY,
@@ -137,12 +138,19 @@ test('PreviewBusinessRepository contract preserves all 16 beatadda_preview_biz_*
     assert.ok(repo instanceof PreviewBusinessRepository);
     assert.equal(repo.env.mode, 'preview');
 
-    // Load seeds all 16 exact keys and no extra localStorage keys
-    const ds = await repo.loadFullDataset();
+    // Phase 5.5: Initial load initializes all 16 exact keys cleanly with zero synthetic operational records
+    const emptyDs = await repo.loadFullDataset();
     const expectedKeys = Object.values(BIZ_KEYS).sort();
     const actualKeys = [...backing.keys()].sort();
     assert.deepEqual(actualKeys, expectedKeys);
     assert.equal(actualKeys.length, 16);
+    assert.equal(emptyDs.parties.length, 0);
+    assert.equal(emptyDs.items.length, 0);
+    assert.equal(emptyDs.salesDocs.length, 0);
+
+    // Explicitly seed a test fixture dataset to exercise master saves, pagination, and atomic transactions
+    saveBusinessDataset(createSampleBusinessDataset());
+    const ds = await repo.loadFullDataset();
 
     // Master saves + commitDatasetChange
     await repo.saveSettings({ ...ds.settings, invoiceFooter: 'Updated footer' }, 'admin-test');

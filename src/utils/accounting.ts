@@ -6,8 +6,8 @@ import type {
   PaymentRecord,
   PurchaseDocument,
   SalesDocument,
-} from '../businessTypes';
-import { getIndianFinancialYear } from './billing';
+} from '../businessTypes.ts';
+import { getIndianFinancialYear } from './billing.ts';
 
 export const STARTER_ACCOUNTS: Account[] = [
   { id: 'acc_cash', code: '1010', name: 'Cash in Hand', type: 'asset', isSystem: true, openingDebitPaise: 0, openingCreditPaise: 0, active: true },
@@ -293,6 +293,32 @@ export function buildExpenseJournal(
     lines,
     actorUid,
     nowMs,
+  });
+}
+
+export function buildOpeningStockJournal(params: {
+  id: string;
+  entryNumber: string;
+  entryDate: string;
+  valuePaise: number;
+  description: string;
+  actorUid: string;
+  nowMs?: number;
+}): JournalEntry {
+  const abs = Math.abs(Math.round(params.valuePaise));
+  return buildBalancedJournal({
+    id: params.id,
+    entryNumber: params.entryNumber,
+    entryDate: params.entryDate,
+    description: params.description,
+    sourceType: 'opening_stock',
+    sourceId: params.id,
+    lines: [
+      makeLine('acc_inv', abs, 0, undefined, params.description),
+      makeLine('acc_capital', 0, abs, undefined, params.description),
+    ],
+    actorUid: params.actorUid,
+    nowMs: params.nowMs,
   });
 }
 

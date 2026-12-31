@@ -1,15 +1,19 @@
 /**
- * Reproducible dynamic-port Firestore Emulator suite runner (Phase 5.4).
+ * Reproducible dynamic-port Firebase Auth + Firestore Emulator suite runner (Phase 5.6).
  *
- * - Verifies Java 21+ is installed; exits cleanly with exit code 2 (`BLOCKED (NO_JAVA)`) if unavailable.
- * - Never modifies tracked `firebase.json` — writes a temporary `firebase.emulator.tmp.json` on a verified
- *   free local port (explicitly avoiding 8080 where proxy servers like nginx may bind).
- * - Runs all four isolated verification suites sequentially against `demo-karavali-feild` only:
- *     1. Rules Emulator test suite (`firestore.rules.test.mjs`)
- *     2. Business Firestore integration/transaction tests (`tests/emulator/firestore.business.integration.test.mjs`)
- *     3. JSON backup/restore drill (`scripts/backup-restore-drill.mjs`)
- *     4. Native `--export-on-exit` / `--import` 28-collection drill (`scripts/full-emulator-export-import-drill.mjs`)
- * - Cleans up all temporary config files and export directories in `finally`.
+ * - Supports `--auth-only` mode: runs the REAL Firebase Auth Emulator (`demo-karavali-feild`)
+ *   without requiring Java (Auth Emulator runs natively on Node.js!).
+ * - Full Firestore Emulator mode requires JDK 25+ (`MIN_JAVA_MAJOR = 25`); exits cleanly with
+ *   exit code 2 (`BLOCKED (NO_JAVA)`) when JDK 25+ is absent.
+ * - Never modifies tracked `firebase.json` — writes a temporary `firebase.emulator.<pid>.tmp.json`
+ *   on verified free local ports (explicitly avoiding 8080 where proxies like nginx may bind).
+ * - Full mode runs all isolated verification suites sequentially against `demo-karavali-feild` only:
+ *     1. Auth Emulator token & RBAC suite (`tests/emulator/auth.emulator.test.mjs`)
+ *     2. Rules Emulator suite (`firestore.rules.test.mjs`)
+ *     3. Business Firestore integration/transaction tests (`tests/emulator/firestore.business.integration.test.mjs`)
+ *     4. Trusted Server Auth + Firestore Emulator E2E suite (`tests/emulator/trusted.server.e2e.test.mjs`)
+ *     5. JSON backup/restore drill (`scripts/backup-restore-drill.mjs`)
+ *     6. Native `--export-on-exit` / `--import` 28-collection drill (`scripts/full-emulator-export-import-drill.mjs`)
  *
  * Never targets `karavali-feild` or `kinetic-surface-v4flp`.
  */
@@ -20,8 +24,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { ALLOWED_EMULATOR_PROJECT_ID } from './check-emulator-env.mjs';
 
-const MIN_JAVA_MAJOR = 21;
-const PREFERRED_PORTS = [8085, 8086, 8088, 8090, 8180, 8280, 8380];
+const MIN_JAVA_MAJOR = 25;
+const PREFERRED_FIRESTORE_PORTS = [8085, 8086, 8088, 8090, 8180, 8280, 8380];
+const PREFERRED_AUTH_PORTS = [9099, 9101, 9105, 9109, 9199];
 
 function detectJava() {
   const res = spawnSync('java', ['-version'], { encoding: 'utf8' });
@@ -37,7 +42,7 @@ function detectJava() {
   if (!Number.isInteger(major) || major < MIN_JAVA_MAJOR) {
     return {
       available: false,
-      reason: `JAVA_TOO_OLD (found ${major}, need ${MIN_JAVA_MAJOR}+)`,
+      reason: `JAVA_TOO_OLD (found ${major}, need JDK ${MIN_JAVA_MAJOR}+)`,
       raw: combined,
     };
   }
@@ -55,9 +60,9 @@ function isPortFree(port, host = '127.0.0.1') {
   });
 }
 
-async function pickFreePort() {
-  for (const port of PREFERRED_PORTS) {
-    if (port === 8080) continue;
+async function pickFreePort(preferred, exclude = new Set([8080])) {
+  for (const port of preferred) {
+    if (exclude.has(port)) continue;
     if (await isPortFree(port)) return port;
   }
   return new Promise((resolve, reject) => {
@@ -68,8 +73,8 @@ async function pickFreePort() {
       const addr = server.address();
       const port = typeof addr === 'object' && addr ? addr.port : 0;
       server.close(() => {
-        if (port && port !== 8080) resolve(port);
-        else reject(new Error('Could not allocate an ephemeral free port outside 8080.'));
+        if (port && !exclude.has(port)) resolve(port);
+        else reject(new Error('Could not allocate an ephemeral free port.'));
       });
     });
   });
@@ -87,6 +92,48 @@ function runStep(label, command, args, env) {
 }
 
 async function main() {
+  const authOnly = process.argv.includes('--auth-only');
+  const baseEnv = {
+    ...process.env,
+    EMO_PROJECT_ID: ALLOWED_EMULATOR_PROJECT_ID,
+    KARAVALI_EMULATOR_PROJECT_ID: ALLOWED_EMULATOR_PROJECT_ID,
+    GCLOUD_PROJECT: ALLOWED_EMULATOR_PROJECT_ID,
+  };
+
+  if (authOnly) {
+    const authPort = await pickFreePort(PREFERRED_AUTH_PORTS);
+    const tmpConfig = path.resolve(process.cwd(), `firebase.auth-emulator.${process.pid}.tmp.json`);
+    const configPayload = {
+      emulators: {
+        auth: {
+          host: '127.0.0.1',
+          port: authPort,
+        },
+        singleProjectMode: true,
+      },
+    };
+    await fs.writeFile(tmpConfig, JSON.stringify(configPayload, null, 2), 'utf8');
+    try {
+      console.log(`Running Auth-Emulator-only suite on 127.0.0.1:${authPort} (project: ${ALLOWED_EMULATOR_PROJECT_ID})`);
+      runStep(
+        'Auth Emulator Token Verification & Express API Suite',
+        'npx',
+        [
+          'firebase', 'emulators:exec',
+          '--config', tmpConfig,
+          '--only', 'auth',
+          '--project', ALLOWED_EMULATOR_PROJECT_ID,
+          'node scripts/check-emulator-env.mjs --auth-only && npx tsx --test tests/emulator/auth.emulator.test.mjs',
+        ],
+        baseEnv,
+      );
+      console.log('\nAUTH_EMULATOR_SUITE_PASS');
+    } finally {
+      await fs.rm(tmpConfig, { force: true });
+    }
+    return;
+  }
+
   const java = detectJava();
   if (!java.available) {
     console.log(
@@ -96,11 +143,13 @@ async function main() {
           reason: java.reason,
           minJavaMajor: MIN_JAVA_MAJOR,
           projectId: ALLOWED_EMULATOR_PROJECT_ID,
-          rulesEmulator: 'BLOCKED (NO_JAVA)',
-          businessTransactionEmulator: 'BLOCKED (NO_JAVA)',
-          jsonBackupRestoreDrill: 'BLOCKED (NO_JAVA)',
-          nativeExportImport28ColDrill: 'BLOCKED (NO_JAVA)',
-          hint: 'Install Temurin/OpenJDK 21+ (or 25) locally and re-run `node scripts/run-emulator-suite.mjs`.',
+          authEmulatorStandalone: 'AVAILABLE via `node scripts/run-emulator-suite.mjs --auth-only` (does not require Java)',
+          rulesEmulator: 'BLOCKED (NO_JAVA — requires JDK 25+)',
+          businessTransactionEmulator: 'BLOCKED (NO_JAVA — requires JDK 25+)',
+          trustedServerFirestoreE2E: 'BLOCKED (NO_JAVA — requires JDK 25+)',
+          jsonBackupRestoreDrill: 'BLOCKED (NO_JAVA — requires JDK 25+)',
+          nativeExportImport28ColDrill: 'BLOCKED (NO_JAVA — requires JDK 25+)',
+          hint: 'Install Temurin/OpenJDK 25+ locally and re-run `node scripts/run-emulator-suite.mjs`.',
         },
         null,
         2,
@@ -109,7 +158,8 @@ async function main() {
     process.exit(2);
   }
 
-  const port = await pickFreePort();
+  const firestorePort = await pickFreePort(PREFERRED_FIRESTORE_PORTS);
+  const authPort = await pickFreePort(PREFERRED_AUTH_PORTS, new Set([8080, firestorePort]));
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'karavali-emu-suite-'));
   const tmpConfig = path.resolve(process.cwd(), `firebase.emulator.${process.pid}.tmp.json`);
   const exportDir = path.join(tmpDir, 'native-export');
@@ -121,26 +171,40 @@ async function main() {
       indexes: 'firestore.indexes.json',
     },
     emulators: {
+      auth: {
+        host: '127.0.0.1',
+        port: authPort,
+      },
       firestore: {
         host: '127.0.0.1',
-        port,
+        port: firestorePort,
       },
       singleProjectMode: true,
     },
   };
 
   await fs.writeFile(tmpConfig, JSON.stringify(configPayload, null, 2), 'utf8');
-  const baseEnv = {
-    ...process.env,
-    EMO_PROJECT_ID: ALLOWED_EMULATOR_PROJECT_ID,
-    GCLOUD_PROJECT: ALLOWED_EMULATOR_PROJECT_ID,
-  };
 
   try {
-    console.log(`Using ${java.raw} on dynamic free port 127.0.0.1:${port} (project: ${ALLOWED_EMULATOR_PROJECT_ID})`);
+    console.log(
+      `Using ${java.raw} on dynamic free ports Auth=127.0.0.1:${authPort}, Firestore=127.0.0.1:${firestorePort} (project: ${ALLOWED_EMULATOR_PROJECT_ID})`,
+    );
 
     runStep(
-      '1/5 Rules Emulator Suite',
+      '1/7 Auth Emulator Token Verification & Express API Suite',
+      'npx',
+      [
+        'firebase', 'emulators:exec',
+        '--config', tmpConfig,
+        '--only', 'auth',
+        '--project', ALLOWED_EMULATOR_PROJECT_ID,
+        'node scripts/check-emulator-env.mjs --auth-only && npx tsx --test tests/emulator/auth.emulator.test.mjs',
+      ],
+      baseEnv,
+    );
+
+    runStep(
+      '2/7 Rules Emulator Suite',
       'npx',
       [
         'firebase', 'emulators:exec',
@@ -153,7 +217,7 @@ async function main() {
     );
 
     runStep(
-      '2/5 Business Firestore Integration & Transaction Suite',
+      '3/7 Business Firestore Integration & Transaction Suite',
       'npx',
       [
         'firebase', 'emulators:exec',
@@ -166,7 +230,23 @@ async function main() {
     );
 
     runStep(
-      '3/5 JSON Backup/Restore Drill (18 Business Collections)',
+      '4/7 Trusted Server Auth + Firestore Emulator E2E Suite',
+      'npx',
+      [
+        'firebase', 'emulators:exec',
+        '--config', tmpConfig,
+        '--only', 'auth,firestore',
+        '--project', ALLOWED_EMULATOR_PROJECT_ID,
+        'node scripts/check-emulator-env.mjs && npx tsx --test tests/emulator/trusted.server.e2e.test.mjs',
+      ],
+      {
+        ...baseEnv,
+        KARAVALI_TRUSTED_POST_MODE: 'emulator',
+      },
+    );
+
+    runStep(
+      '5/7 JSON Backup/Restore Drill (18 Business Collections)',
       'npx',
       [
         'firebase', 'emulators:exec',
@@ -179,7 +259,7 @@ async function main() {
     );
 
     runStep(
-      '4/5 Native Export Drill (All 28 Collections)',
+      '6/7 Native Export Drill (All 28 Collections)',
       'npx',
       [
         'firebase', 'emulators:exec',
@@ -193,7 +273,7 @@ async function main() {
     );
 
     runStep(
-      '5/5 Native Import & Verify Drill (All 28 Collections)',
+      '7/7 Native Import & Verify Drill (All 28 Collections)',
       'npx',
       [
         'firebase', 'emulators:exec',

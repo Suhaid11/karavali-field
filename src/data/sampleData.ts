@@ -7,8 +7,8 @@ export const DEFAULT_BENGALURU_CENTER = BENGALURU_CENTER; // 12.9716, 77.5946
 export const SAMPLE_USERS: AppUser[] = [
   {
     uid: 'preview-admin-1',
-    email: 'mohdsuhaid5786@gmail.com',
-    displayName: 'Mohd Suhaid',
+    email: 'admin.preview@karavalifield.local',
+    displayName: 'Karavali Admin (Preview)',
     phone: '9845011223',
     role: 'admin',
     active: true,

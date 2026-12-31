@@ -21,10 +21,11 @@
  *   - Never targets `karavali-feild` or `kinetic-surface-v4flp`.
  */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { deleteApp, initializeApp } from 'firebase/app';
-import { collection, connectFirestoreEmulator, doc, getDocs, getFirestore, setDoc } from 'firebase/firestore';
+import { deleteApp, initializeApp } from 'firebase-admin/app';
+import { getFirestore } from 'firebase-admin/firestore';
 import { assertEmulatorSafe } from './check-emulator-env.mjs';
 import { createSampleBusinessDataset } from '../src/data/sampleBusinessData.ts';
 import { computeBalanceSheet, computeTrialBalance } from '../src/utils/accounting.ts';
@@ -109,7 +110,7 @@ function buildSyntheticPhase14Fixtures() {
 async function dumpAll28(db) {
   const snapshot = {};
   for (const colName of ALL_28_COLLECTIONS) {
-    const snap = await getDocs(collection(db, colName));
+    const snap = await db.collection(colName).get();
     snapshot[colName] = {};
     for (const d of snap.docs) {
       snapshot[colName][d.id] = d.data();
@@ -118,13 +119,31 @@ async function dumpAll28(db) {
   return snapshot;
 }
 
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 function summarize28(snapshot) {
   const counts = {};
   const ids = {};
+  const checksums = {};
   for (const colName of ALL_28_COLLECTIONS) {
     const sorted = Object.keys(snapshot[colName] ?? {}).sort();
     counts[colName] = sorted.length;
     ids[colName] = sorted;
+    const h = crypto.createHash('sha256');
+    for (const id of sorted) {
+      h.update(id);
+      h.update(':');
+      h.update(canonicalJson(snapshot[colName][id]));
+      h.update('\n');
+    }
+    checksums[colName] = h.digest('hex').slice(0, 16);
   }
   const salesTotalPaise = Object.values(snapshot.salesDocuments ?? {}).reduce(
     (s, d) => s + (Number(d.grandTotalPaise) || 0),
@@ -152,6 +171,7 @@ function summarize28(snapshot) {
   return {
     counts,
     ids,
+    checksums,
     salesTotalPaise,
     purchaseTotalPaise,
     paymentTotalPaise,
@@ -169,15 +189,11 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const emu = await assertEmulatorSafe();
   const app = initializeApp(
-    {
-      apiKey: 'demo-emulator-api-key',
-      authDomain: `${emu.projectId}.firebaseapp.com`,
-      projectId: emu.projectId,
-    },
+    { projectId: emu.projectId },
     `emu-native-drill-${args.phase}-${Date.now()}`,
   );
   const db = getFirestore(app);
-  connectFirestoreEmulator(db, emu.hostname, emu.port);
+  db.settings({ ignoreUndefinedProperties: true });
 
   try {
     const ds = createSampleBusinessDataset();
@@ -195,7 +211,7 @@ async function main() {
       const phase14 = buildSyntheticPhase14Fixtures();
       for (const colName of PHASE_1_4_COLLECTIONS) {
         for (const row of phase14[colName]) {
-          await setDoc(doc(db, colName, row.id), row);
+          await db.collection(colName).doc(row.id).set(row);
         }
       }
 
@@ -203,7 +219,7 @@ async function main() {
       const dryRun = runBusinessMigrationDryRun(ds, { targetEnv: 'emulator' });
       assert.equal(dryRun.valid, true, 'Business synthetic dry-run must be valid');
       const baseMeta = { schemaVersion: BUSINESS_SCHEMA_VERSION, createdByUid: 'native-drill', updatedByUid: 'native-drill' };
-      await setDoc(doc(db, 'businessSettings', ds.settings.id), { ...ds.settings, ...baseMeta });
+      await db.collection('businessSettings').doc(ds.settings.id).set({ ...ds.settings, ...baseMeta });
       const bizPairs = [
         ['parties', ds.parties],
         ['items', ds.items],
@@ -213,7 +229,25 @@ async function main() {
         ['payments', ds.payments],
         ['expenses', ds.expenses],
         ['cashBankAccounts', ds.cashBankAccounts],
-        ['cashBankTransfers', ds.transfers],
+        [
+          'cashBankTransfers',
+          ds.transfers.length > 0
+            ? ds.transfers
+            : [
+                {
+                  id: 'trf-native-drill-001',
+                  transferNumber: 'TRF-2026-001',
+                  transferDate: '2026-12-29',
+                  fromAccountId: ds.cashBankAccounts[0]?.id ?? 'acc_cash',
+                  toAccountId: ds.cashBankAccounts[1]?.id ?? 'acc_bank',
+                  amountPaise: 50000,
+                  reference: 'DRILL-CONTRA',
+                  notes: 'Synthetic contra transfer for 28-collection export/import parity',
+                  status: 'posted',
+                  createdAtMs: 1767000000000,
+                },
+              ],
+        ],
         ['stockMovements', ds.stockMovements],
         ['accounts', ds.accounts],
         ['journalEntries', ds.journals],
@@ -222,12 +256,12 @@ async function main() {
       ];
       for (const [colName, rows] of bizPairs) {
         for (const r of rows) {
-          await setDoc(doc(db, colName, r.id), { ...r, ...baseMeta });
+          await db.collection(colName).doc(r.id).set({ ...r, ...baseMeta });
         }
       }
       for (const pos of computeStockPositions(ds.stockMovements)) {
         const balId = makeStockBalanceId(pos.itemId, pos.warehouseId);
-        await setDoc(doc(db, 'stockBalances', balId), {
+        await db.collection('stockBalances').doc(balId).set({
           id: balId,
           ...baseMeta,
           itemId: pos.itemId,
@@ -239,13 +273,13 @@ async function main() {
           updatedAtMs: 1767000000000,
         });
       }
-      await setDoc(doc(db, 'idempotencyKeys', 'idem-native-drill-001'), {
+      await db.collection('idempotencyKeys').doc('idem-native-drill-001').set({
         id: 'idem-native-drill-001',
         ...baseMeta,
         payloadHash: 'native-drill-hash-001',
         resultDocId: ds.salesDocs[0]?.id ?? 'doc-1',
       });
-      await setDoc(doc(db, 'migrationManifests', dryRun.manifest.manifestId), dryRun.manifest);
+      await db.collection('migrationManifests').doc(dryRun.manifest.manifestId).set(dryRun.manifest);
 
       const seededDump = await dumpAll28(db);
       const summary = summarize28(seededDump);
@@ -254,7 +288,11 @@ async function main() {
       }
 
       await fs.mkdir(path.dirname(path.resolve(args.expected)), { recursive: true });
-      await fs.writeFile(path.resolve(args.expected), JSON.stringify(summary, null, 2), 'utf8');
+      await fs.writeFile(
+        path.resolve(args.expected),
+        JSON.stringify({ ...summary, sourceDataset: ds }, null, 2),
+        'utf8',
+      );
       console.log(
         JSON.stringify(
           {
@@ -277,6 +315,7 @@ async function main() {
 
     assert.deepEqual(actual.counts, expected.counts, '28-collection doc counts mismatch after native import');
     assert.deepEqual(actual.ids, expected.ids, '28-collection doc IDs mismatch after native import');
+    assert.deepEqual(actual.checksums, expected.checksums, '28-collection SHA-256 content checksum mismatch after native import');
     assert.equal(actual.salesTotalPaise, expected.salesTotalPaise);
     assert.equal(actual.purchaseTotalPaise, expected.purchaseTotalPaise);
     assert.equal(actual.paymentTotalPaise, expected.paymentTotalPaise);
@@ -289,7 +328,7 @@ async function main() {
     assert.equal(actual.stockReconciled, true);
 
     const restoredManifest = Object.values(restoredDump.migrationManifests)[0];
-    const manifestCheck = verifyMigrationManifestIntegrity(ds, restoredManifest);
+    const manifestCheck = verifyMigrationManifestIntegrity(expected.sourceDataset, restoredManifest);
     assert.equal(manifestCheck.valid, true, `Manifest check failed: ${manifestCheck.mismatches.join('; ')}`);
 
     console.log(

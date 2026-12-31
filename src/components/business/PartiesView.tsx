@@ -1,28 +1,33 @@
 import { useMemo, useState } from 'react';
-import { BookOpen, Plus, Printer, X } from 'lucide-react';
+import { BookOpen, FileSpreadsheet, Plus, Printer, X } from 'lucide-react';
 import type { Shop } from '../../types';
 import { INDIAN_STATES, type Party, type PartyType } from '../../businessTypes';
 import type { BusinessDataset } from '../../data/sampleBusinessData';
 import type { BusinessStrings } from '../../i18n/businessTranslations';
+import type { BusinessRepository } from '../../repositories/businessRepository';
 import { formatPaiseINR, isValidGstinFormat, resolveStateName } from '../../utils/billing';
 import { makeBizId } from '../../utils/businessStore';
+import type { ImportTemplateKind } from '../../utils/masterDataImport';
 
 interface PartiesViewProps {
   dataset: BusinessDataset;
+  repo: BusinessRepository;
   shops: Shop[];
   actorUid: string;
   actorName: string;
   bt: BusinessStrings;
-  onUpdateDataset: (next: BusinessDataset) => void;
+  onRefreshDataset: () => Promise<void>;
+  onOpenImport?: (kind: ImportTemplateKind) => void;
 }
 
 export function PartiesView({
   dataset,
+  repo,
   shops,
   actorUid,
-  actorName,
   bt,
-  onUpdateDataset,
+  onRefreshDataset,
+  onOpenImport,
 }: PartiesViewProps) {
   const [filter, setFilter] = useState<'all' | PartyType>('all');
   const [ledgerParty, setLedgerParty] = useState<Party | null>(null);
@@ -35,10 +40,10 @@ export function PartiesView({
   const [phone, setPhone] = useState('');
   const [gstin, setGstin] = useState('');
   const [billingAddress, setBillingAddress] = useState('');
-  const [city, setCity] = useState('Bengaluru');
-  const [pinCode, setPinCode] = useState('560038');
-  const [stateCode, setStateCode] = useState('29');
-  const [creditDays, setCreditDays] = useState('15');
+  const [city, setCity] = useState('');
+  const [pinCode, setPinCode] = useState('');
+  const [stateCode, setStateCode] = useState(dataset.settings.stateCode || '29');
+  const [creditDays, setCreditDays] = useState('0');
   const [linkedShopId, setLinkedShopId] = useState('');
 
   const visibleParties = useMemo(
@@ -103,10 +108,10 @@ export function PartiesView({
     return dr - cr;
   };
 
-  const handleSaveParty = () => {
+  const handleSaveParty = async () => {
     setErrorMsg('');
-    if (!name.trim()) {
-      setErrorMsg('Party name is required.');
+    if (name.trim().length < 2) {
+      setErrorMsg('Party name is required (min 2 characters).');
       return;
     }
     if (gstin.trim() && !isValidGstinFormat(gstin)) {
@@ -138,23 +143,8 @@ export function PartiesView({
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
     };
-    onUpdateDataset({
-      ...dataset,
-      parties: [newParty, ...dataset.parties],
-      auditLogs: [
-        {
-          id: makeBizId('bal'),
-          entityType: 'party',
-          entityId: newParty.id,
-          action: 'create',
-          summary: `Added ${newParty.type}: ${newParty.name}`,
-          actorUid,
-          actorName,
-          createdAtMs: nowMs,
-        },
-        ...dataset.auditLogs,
-      ],
-    });
+    await repo.saveParty(newParty, actorUid);
+    await onRefreshDataset();
     setName('');
     setPhone('');
     setGstin('');
@@ -167,14 +157,26 @@ export function PartiesView({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-bold text-ink">{bt.partiesTitle}</h2>
-        <button
-          type="button"
-          onClick={() => setShowAdd(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {bt.addParty}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {onOpenImport && (
+            <button
+              type="button"
+              onClick={() => onOpenImport(filter === 'supplier' ? 'suppliers' : filter === 'customer' ? 'customers' : 'parties')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-muted"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Import Excel/CSV
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowAdd(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {bt.addParty}
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-2">
@@ -197,50 +199,57 @@ export function PartiesView({
       </div>
 
       <div className="rounded-xl border border-line bg-surface overflow-x-auto">
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-line bg-surface-muted text-ink-muted">
-            <tr>
-              <th className="px-3 py-2.5 font-medium">{bt.party}</th>
-              <th className="px-3 py-2.5 font-medium">Type</th>
-              <th className="px-3 py-2.5 font-medium">{bt.gstin}</th>
-              <th className="px-3 py-2.5 font-medium">{bt.stateLabel}</th>
-              <th className="px-3 py-2.5 font-medium text-right">{bt.balance}</th>
-              <th className="px-3 py-2.5 font-medium text-right">{bt.actions}</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-line tabular-nums">
-            {visibleParties.map((p) => {
-              const bal = computePartyBalance(p.id);
-              return (
-                <tr key={p.id} className="hover:bg-surface-muted/40">
-                  <td className="px-3 py-2.5">
-                    <div className="font-semibold text-ink">{p.name}</div>
-                    <div className="text-[11px] text-ink-muted">
-                      {p.phone || '—'}
-                      {p.linkedShopId ? ` · ${bt.linkedShop}` : ''}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2.5 capitalize text-ink-muted">{p.type}</td>
-                  <td className="px-3 py-2.5 font-mono text-[11px]">{p.gstin || 'Unregistered'}</td>
-                  <td className="px-3 py-2.5 text-ink-muted">{p.stateName} ({p.stateCode})</td>
-                  <td className={`px-3 py-2.5 text-right font-semibold ${bal > 0 ? 'text-brand' : bal < 0 ? 'text-danger' : 'text-ink-muted'}`}>
-                    {formatPaiseINR(Math.abs(bal))} {bal > 0 ? 'Dr' : bal < 0 ? 'Cr' : ''}
-                  </td>
-                  <td className="px-3 py-2.5 text-right">
-                    <button
-                      type="button"
-                      onClick={() => setLedgerParty(p)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-xs text-ink hover:border-brand"
-                    >
-                      <BookOpen className="h-3.5 w-3.5" />
-                      {bt.viewLedger}
-                    </button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        {visibleParties.length === 0 ? (
+          <div className="py-12 px-4 text-center text-xs text-ink-muted space-y-1">
+            <p className="font-medium text-ink">No customers or suppliers added yet.</p>
+            <p>Add a party directly or import using a blank Excel/CSV template.</p>
+          </div>
+        ) : (
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-line bg-surface-muted text-ink-muted">
+              <tr>
+                <th className="px-3 py-2.5 font-medium">{bt.party}</th>
+                <th className="px-3 py-2.5 font-medium">Type</th>
+                <th className="px-3 py-2.5 font-medium">{bt.gstin}</th>
+                <th className="px-3 py-2.5 font-medium">{bt.stateLabel}</th>
+                <th className="px-3 py-2.5 font-medium text-right">{bt.balance}</th>
+                <th className="px-3 py-2.5 font-medium text-right">{bt.actions}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line tabular-nums">
+              {visibleParties.map((p) => {
+                const bal = computePartyBalance(p.id);
+                return (
+                  <tr key={p.id} className="hover:bg-surface-muted/40">
+                    <td className="px-3 py-2.5">
+                      <div className="font-semibold text-ink">{p.name}</div>
+                      <div className="text-[11px] text-ink-muted">
+                        {p.phone || '—'}
+                        {p.linkedShopId ? ` · ${bt.linkedShop}` : ''}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 capitalize text-ink-muted">{p.type}</td>
+                    <td className="px-3 py-2.5 font-mono text-[11px]">{p.gstin || 'Unregistered'}</td>
+                    <td className="px-3 py-2.5 text-ink-muted">{p.stateName} ({p.stateCode})</td>
+                    <td className={`px-3 py-2.5 text-right font-semibold ${bal > 0 ? 'text-brand' : bal < 0 ? 'text-danger' : 'text-ink-muted'}`}>
+                      {formatPaiseINR(Math.abs(bal))} {bal > 0 ? 'Dr' : bal < 0 ? 'Cr' : ''}
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setLedgerParty(p)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-xs text-ink hover:border-brand"
+                      >
+                        <BookOpen className="h-3.5 w-3.5" />
+                        {bt.viewLedger}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
       </div>
 
       {/* Add Party Modal */}

@@ -11,14 +11,15 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deleteApp, initializeApp } from 'firebase/app';
-import { connectFirestoreEmulator, doc, getFirestore, setDoc } from 'firebase/firestore';
+import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
+import { doc, setDoc } from 'firebase/firestore';
 import { assertEmulatorSafe } from '../../scripts/check-emulator-env.mjs';
 import { FirestoreBusinessRepository } from '../../src/repositories/firestoreBusinessRepository.ts';
 import { createSampleBusinessDataset } from '../../src/data/sampleBusinessData.ts';
 import { computeBalanceSheet, computeTrialBalance } from '../../src/utils/accounting.ts';
 import { calculateDocumentTotals } from '../../src/utils/billing.ts';
-import { BUSINESS_SCHEMA_VERSION } from '../../src/utils/businessTransactions.ts';
+import { BUSINESS_SCHEMA_VERSION, makeStockBalanceId } from '../../src/utils/businessTransactions.ts';
+import { computeStockPositions } from '../../src/utils/inventory.ts';
 
 async function clearEmulator(host, projectId) {
   const res = await fetch(
@@ -30,6 +31,18 @@ async function clearEmulator(host, projectId) {
   }
 }
 
+function stripUndefinedDeep(value) {
+  if (Array.isArray(value)) return value.map(stripUndefinedDeep);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) out[k] = stripUndefinedDeep(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 async function seedDataset(db, ds, actorUid = 'admin-emu-1') {
   const stamp = {
     schemaVersion: BUSINESS_SCHEMA_VERSION,
@@ -38,7 +51,7 @@ async function seedDataset(db, ds, actorUid = 'admin-emu-1') {
     createdAtMs: 1735300000000,
     updatedAtMs: 1735300000000,
   };
-  await setDoc(doc(db, 'businessSettings', ds.settings.id), { ...ds.settings, ...stamp });
+  await setDoc(doc(db, 'businessSettings', ds.settings.id), stripUndefinedDeep({ ...ds.settings, ...stamp }));
   const collections = [
     ['parties', ds.parties],
     ['items', ds.items],
@@ -57,8 +70,24 @@ async function seedDataset(db, ds, actorUid = 'admin-emu-1') {
   ];
   for (const [colName, rows] of collections) {
     for (const row of rows) {
-      await setDoc(doc(db, colName, row.id), { ...row, ...stamp });
+      await setDoc(doc(db, colName, row.id), stripUndefinedDeep({ ...row, ...stamp }));
     }
+  }
+  for (const pos of computeStockPositions(ds.stockMovements)) {
+    const balId = makeStockBalanceId(pos.itemId, pos.warehouseId);
+    await setDoc(
+      doc(db, 'stockBalances', balId),
+      stripUndefinedDeep({
+        id: balId,
+        ...stamp,
+        itemId: pos.itemId,
+        warehouseId: pos.warehouseId,
+        qtyOnHand: pos.qtyOnHand,
+        avgUnitCostPaise: pos.avgUnitCostPaise,
+        totalValuePaise: pos.totalValuePaise,
+        lastMovementId: '',
+      }),
+    );
   }
 }
 
@@ -66,27 +95,27 @@ test('FirestoreBusinessRepository end-to-end Emulator integration suite', async 
   const emu = await assertEmulatorSafe();
   await clearEmulator(emu.host, emu.projectId);
 
-  const app = initializeApp(
-    {
-      apiKey: 'demo-emulator-api-key',
-      authDomain: `${emu.projectId}.firebaseapp.com`,
-      projectId: emu.projectId,
-    },
-    `emu-biz-test-${Date.now()}`,
-  );
-  const db = getFirestore(app);
-  connectFirestoreEmulator(db, emu.hostname, emu.port);
-
-  const repo = new FirestoreBusinessRepository(db, {
-    mode: 'emulator',
+  const testEnv = await initializeTestEnvironment({
     projectId: emu.projectId,
-    emulatorHost: emu.host,
-    writesAllowed: true,
-    labelKey: 'envEmulator',
-    reason: `Integration test (${emu.host})`,
+    firestore: {
+      host: emu.hostname,
+      port: emu.port,
+    },
   });
 
   try {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+
+    const repo = new FirestoreBusinessRepository(db, {
+      mode: 'emulator',
+      projectId: emu.projectId,
+      emulatorHost: emu.host,
+      writesAllowed: true,
+      labelKey: 'envEmulator',
+      reason: `Integration test (${emu.host})`,
+    });
+
     // 1. Fail-closed load on empty emulator (must NOT silently fall back to Preview data)
     await assert.rejects(() => repo.loadFullDataset(), /No businessSettings document found/);
 
@@ -381,7 +410,8 @@ test('FirestoreBusinessRepository end-to-end Emulator integration suite', async 
     assert.equal(page1.hasMore, true);
     const page2 = await repo.listJournalsPage(2, page1.nextCursor);
     assert.ok(page2.items.length > 0);
+    });
   } finally {
-    await deleteApp(app);
+    await testEnv.cleanup();
   }
 });

@@ -19,8 +19,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { deleteApp, initializeApp } from 'firebase/app';
-import { collection, connectFirestoreEmulator, doc, getDocs, getFirestore, setDoc } from 'firebase/firestore';
+import { deleteApp, initializeApp } from 'firebase-admin/app';
+import { getFirestore } from 'firebase-admin/firestore';
 import { assertEmulatorSafe } from './check-emulator-env.mjs';
 import { createSampleBusinessDataset } from '../src/data/sampleBusinessData.ts';
 import { computeBalanceSheet, computeTrialBalance } from '../src/utils/accounting.ts';
@@ -59,7 +59,7 @@ const ALL_18_BUSINESS_COLLECTIONS = [
 async function dumpAll(db) {
   const snapshot = {};
   for (const colName of ALL_18_BUSINESS_COLLECTIONS) {
-    const snap = await getDocs(collection(db, colName));
+    const snap = await db.collection(colName).get();
     snapshot[colName] = {};
     for (const d of snap.docs) {
       snapshot[colName][d.id] = d.data();
@@ -116,7 +116,7 @@ const ALL_28_COLLECTIONS = [...PHASE_1_4_COLLECTIONS, ...ALL_18_BUSINESS_COLLECT
 async function assertEmulatorDatabaseEmpty(db) {
   const nonEmpty = [];
   for (const colName of ALL_28_COLLECTIONS) {
-    const snap = await getDocs(collection(db, colName));
+    const snap = await db.collection(colName).get();
     if (snap.size > 0) {
       nonEmpty.push(`${colName}(${snap.size})`);
     }
@@ -132,15 +132,11 @@ async function main() {
   const emu = await assertEmulatorSafe();
   const clearUrl = `http://${emu.host}/emulator/v1/projects/${emu.projectId}/databases/(default)/documents`;
   const app = initializeApp(
-    {
-      apiKey: 'demo-emulator-api-key',
-      authDomain: `${emu.projectId}.firebaseapp.com`,
-      projectId: emu.projectId,
-    },
+    { projectId: emu.projectId },
     `emu-backup-drill-${Date.now()}`,
   );
   const db = getFirestore(app);
-  connectFirestoreEmulator(db, emu.hostname, emu.port);
+  db.settings({ ignoreUndefinedProperties: true });
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'karavali-emu-backup-'));
   try {
@@ -151,7 +147,7 @@ async function main() {
     assert.equal(dryRun.valid, true, 'Synthetic seed dry-run must be valid');
 
     const baseMeta = { schemaVersion: BUSINESS_SCHEMA_VERSION, createdByUid: 'drill', updatedByUid: 'drill' };
-    await setDoc(doc(db, 'businessSettings', ds.settings.id), { ...ds.settings, ...baseMeta });
+    await db.collection('businessSettings').doc(ds.settings.id).set({ ...ds.settings, ...baseMeta });
     const colRows = [
       ['parties', ds.parties],
       ['items', ds.items],
@@ -170,12 +166,12 @@ async function main() {
     ];
     for (const [colName, rows] of colRows) {
       for (const r of rows) {
-        await setDoc(doc(db, colName, r.id), { ...r, ...baseMeta });
+        await db.collection(colName).doc(r.id).set({ ...r, ...baseMeta });
       }
     }
     for (const pos of computeStockPositions(ds.stockMovements)) {
       const balId = makeStockBalanceId(pos.itemId, pos.warehouseId);
-      await setDoc(doc(db, 'stockBalances', balId), {
+      await db.collection('stockBalances').doc(balId).set({
         id: balId,
         ...baseMeta,
         itemId: pos.itemId,
@@ -187,13 +183,13 @@ async function main() {
         updatedAtMs: Date.now(),
       });
     }
-    await setDoc(doc(db, 'idempotencyKeys', 'idem-drill-001'), {
+    await db.collection('idempotencyKeys').doc('idem-drill-001').set({
       id: 'idem-drill-001',
       ...baseMeta,
       payloadHash: 'synthetic-hash-001',
       resultDocId: ds.salesDocs[0]?.id ?? 'doc-1',
     });
-    await setDoc(doc(db, 'migrationManifests', dryRun.manifest.manifestId), dryRun.manifest);
+    await db.collection('migrationManifests').doc(dryRun.manifest.manifestId).set(dryRun.manifest);
 
     // 2. Export backup to temp JSON file
     const beforeDump = await dumpAll(db);
@@ -212,7 +208,7 @@ async function main() {
     const parsed = JSON.parse(await fs.readFile(backupFile, 'utf8'));
     for (const colName of ALL_18_BUSINESS_COLLECTIONS) {
       for (const [docId, payload] of Object.entries(parsed[colName] ?? {})) {
-        await setDoc(doc(db, colName, docId), payload);
+        await db.collection(colName).doc(docId).set(payload);
       }
     }
 

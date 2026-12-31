@@ -1,0 +1,104 @@
+name: CI — Karavali Field Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Build, Security Rules, Unit, Emulator & Browser E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      # Strictly local Emulator project only — never targets karavali-feild or live Firebase.
+      EMO_PROJECT_ID: demo-karavali-feild
+      KARAVALI_EMULATOR_PROJECT_ID: demo-karavali-feild
+      KARAVALI_TRUSTED_POST_MODE: emulator
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 25 (Temurin) for Firebase Emulators
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: Install dependencies cleanly from lockfile
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Production Vite bundle build
+        run: npm run build
+
+      - name: Verify zero server-only firebase-admin or wrong Firebase project config in browser bundle
+        run: |
+          if grep -rn "firebase-admin" dist/assets/; then
+            echo "ERROR: firebase-admin leaked into client bundle!"
+            exit 1
+          fi
+          if grep -rn "kinetic-surface-v4flp\.firebaseapp\.com" dist/assets/ dist/index.html; then
+            echo "ERROR: forbidden project kinetic-surface-v4flp configured in client bundle!"
+            exit 1
+          fi
+          if grep -rn "karavali-feild\.firebaseapp\.com" dist/assets/ dist/index.html; then
+            echo "ERROR: legacy project karavali-feild configured in client bundle!"
+            exit 1
+          fi
+          grep -rn "karavali-feild-route\.firebaseapp\.com" dist/assets/ > /dev/null
+          echo "Verified: 0 firebase-admin leaks, single authoritative karavali-feild-route browser config"
+
+      - name: Verify Node.js 22 production server startup (PORT, /healthz, /readyz, fail-closed 503)
+        run: |
+          PORT=8089 NODE_ENV=production KARAVALI_TRUSTED_POST_MODE=live_disabled node server.ts &
+          PID=$!
+          trap "kill -TERM $PID 2>/dev/null || true; wait $PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8089/healthz > /dev/null 2>&1; then break; fi
+            sleep 0.2
+          done
+          curl -sf http://127.0.0.1:8089/healthz
+          curl -sf http://127.0.0.1:8089/readyz
+          curl -sf http://127.0.0.1:8089/api/health
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d "{}" http://127.0.0.1:8089/api/business/trusted-post/commit)
+          test "$STATUS" -eq 503
+
+      - name: Lint Firestore security rules
+        run: npm run rules:lint
+
+      - name: Run unit test suite
+        run: npm run test:unit
+
+      - name: Install Firebase CLI for local Emulators
+        run: npm install --global firebase-tools@15
+
+      - name: Run full 7-step Auth + Firestore Emulator certification suite (demo-karavali-feild only)
+        run: npm run test:emulator
+
+      - name: Install Chromium for Playwright browser E2E
+        run: npx playwright-core install chromium --with-deps
+
+      - name: Run Playwright browser E2E suite (Preview + Local Emulator)
+        run: npm run test:e2e
+
+      - name: Production dependency security audit report (informational; no auto-force)
+        run: npm audit --omit=dev || true

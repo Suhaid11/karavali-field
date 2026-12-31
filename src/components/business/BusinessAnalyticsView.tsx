@@ -9,6 +9,8 @@ import { buildFieldAnalytics, resolveDatePreset, type DatePresetKey } from '../.
 import { computeAgeingSummary, formatPaiseINR } from '../../utils/billing';
 import { buildItemStockSummaries } from '../../utils/inventory';
 import { computeBalanceSheet, computeProfitAndLoss } from '../../utils/accounting';
+import * as XLSX from 'xlsx';
+import { buildDistributorSalesReport } from '../../utils/distributorOps';
 import { getIndiaDateString } from '../../utils/routes';
 import { EChartBox } from './EChartBox';
 
@@ -519,6 +521,17 @@ export function BusinessAnalyticsView({
         </div>
       </div>
 
+      {/* Phase 5.5 Reconciled Distributor Daily Sales & Collections Report */}
+      <DistributorConsolidatedSection
+        dataset={dataset}
+        routes={routes}
+        users={users}
+        fromDate={fromDate}
+        toDate={toDate}
+        salesmanFilter={salesmanFilter}
+        routeFilter={routeFilter}
+      />
+
       {/* Optional accessible tabular breakdown */}
       {showTable && (
         <div className="rounded-xl border border-line bg-surface overflow-x-auto">
@@ -548,6 +561,270 @@ export function BusinessAnalyticsView({
           </table>
         </div>
       )}
+    </div>
+  );
+}
+
+function sanitizeSpreadsheetCell(value: string | number): string | number {
+  if (typeof value === 'number') return value;
+  return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+}
+
+function DistributorConsolidatedSection({
+  dataset,
+  routes,
+  users,
+  fromDate,
+  toDate,
+  salesmanFilter,
+  routeFilter,
+}: {
+  dataset: BusinessDataset;
+  routes: RoutePlan[];
+  users: AppUser[];
+  fromDate: string;
+  toDate: string;
+  salesmanFilter: string;
+  routeFilter: string;
+}) {
+  const [drillTab, setDrillTab] = useState<'salesmen' | 'products' | 'shops'>('salesmen');
+  const report = useMemo(
+    () =>
+      buildDistributorSalesReport({
+        salesDocs: dataset.salesDocs,
+        payments: dataset.payments,
+        routes,
+        users,
+        fromDate,
+        toDate,
+        salesmanUidFilter: salesmanFilter,
+        routeIdFilter: routeFilter,
+      }),
+    [dataset.salesDocs, dataset.payments, routes, users, fromDate, toDate, salesmanFilter, routeFilter],
+  );
+
+  const handleExportExcel = () => {
+    const wb = XLSX.utils.book_new();
+    const smSheet = XLSX.utils.json_to_sheet(
+      report.bySalesman.map((s) => ({
+        Salesman: sanitizeSpreadsheetCell(s.salesmanName),
+        Invoices: s.invoiceCount,
+        CreditNotes: s.creditNoteCount,
+        InvoicedINR: s.invoicedSalesPaise / 100,
+        ReturnsINR: s.returnsPaise / 100,
+        NetSalesINR: s.netSalesPaise / 100,
+        CashINR: s.cashCollectedPaise / 100,
+        UPIINR: s.upiCollectedPaise / 100,
+        BankINR: s.bankCollectedPaise / 100,
+        OutstandingINR: s.outstandingPaise / 100,
+        DiscountINR: s.discountTotalPaise / 100,
+        GSTINR: s.gstTotalPaise / 100,
+      })),
+    );
+    XLSX.utils.book_append_sheet(wb, smSheet, 'By Salesman');
+    const prodSheet = XLSX.utils.json_to_sheet(
+      report.byProduct.map((p) => ({
+        SKU: sanitizeSpreadsheetCell(p.sku),
+        Product: sanitizeSpreadsheetCell(p.itemName),
+        QtySold: p.qtySold,
+        QtyReturned: p.qtyReturned,
+        NetQty: p.netQty,
+        DiscountINR: p.discountPaise / 100,
+        GSTINR: p.gstPaise / 100,
+        NetSalesINR: p.netSalesPaise / 100,
+      })),
+    );
+    XLSX.utils.book_append_sheet(wb, prodSheet, 'By Product');
+    const shopSheet = XLSX.utils.json_to_sheet(
+      report.byShop.map((sh) => ({
+        Shop: sanitizeSpreadsheetCell(sh.shopName),
+        Route: sanitizeSpreadsheetCell(sh.routeName),
+        Invoices: sh.invoiceCount,
+        InvoicedINR: sh.invoicedPaise / 100,
+        ReturnsINR: sh.returnsPaise / 100,
+        NetSalesINR: sh.netSalesPaise / 100,
+        CollectedINR: sh.totalCollectedPaise / 100,
+        OutstandingINR: sh.outstandingPaise / 100,
+      })),
+    );
+    XLSX.utils.book_append_sheet(wb, shopSheet, 'By Shop');
+    XLSX.writeFile(wb, `karavali_distributor_sales_${fromDate}_to_${toDate}.xlsx`);
+  };
+
+  return (
+    <div className="rounded-xl border border-line bg-surface p-4 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-bold text-ink">
+            Distributor Daily Sales & Collections (Reconciled to Posted Invoices)
+          </h3>
+          <p className="text-[11px] text-ink-muted">
+            {fromDate} → {toDate} · {report.invoiceCount} posted invoice(s) · {report.creditNoteCount} credit note(s)
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleExportExcel}
+          className="rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-muted"
+        >
+          Export Report (.xlsx)
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8 text-xs tabular-nums">
+        <div className="rounded-lg border border-line p-2.5">
+          <div className="text-[11px] text-ink-muted">Invoiced</div>
+          <div className="font-bold text-ink">{formatPaiseINR(report.invoicedSalesPaise)}</div>
+        </div>
+        <div className="rounded-lg border border-line p-2.5">
+          <div className="text-[11px] text-ink-muted">Returns (CN)</div>
+          <div className="font-bold text-danger">−{formatPaiseINR(report.returnsPaise)}</div>
+        </div>
+        <div className="rounded-lg border border-line p-2.5">
+          <div className="text-[11px] text-ink-muted">Net Sales</div>
+          <div className="font-bold text-brand">{formatPaiseINR(report.netSalesPaise)}</div>
+        </div>
+        <div className="rounded-lg border border-line p-2.5">
+          <div className="text-[11px] text-ink-muted">Cash</div>
+          <div className="font-bold text-ok">{formatPaiseINR(report.cashCollectedPaise)}</div>
+        </div>
+        <div className="rounded-lg border border-line p-2.5">
+          <div className="text-[11px] text-ink-muted">UPI</div>
+          <div className="font-bold text-ok">{formatPaiseINR(report.upiCollectedPaise)}</div>
+        </div>
+        <div className="rounded-lg border border-line p-2.5">
+          <div className="text-[11px] text-ink-muted">Credit Due</div>
+          <div className="font-bold text-warn">{formatPaiseINR(report.outstandingPaise)}</div>
+        </div>
+        <div className="rounded-lg border border-line p-2.5">
+          <div className="text-[11px] text-ink-muted">Discounts</div>
+          <div className="font-bold text-ink">{formatPaiseINR(report.discountTotalPaise)}</div>
+        </div>
+        <div className="rounded-lg border border-line p-2.5">
+          <div className="text-[11px] text-ink-muted">Net GST</div>
+          <div className="font-bold text-ink">{formatPaiseINR(report.gstTotalPaise)}</div>
+        </div>
+      </div>
+
+      <div className="flex gap-1.5">
+        {([
+          ['salesmen', `Salesmen (${report.bySalesman.length})`],
+          ['products', `Products (${report.byProduct.length})`],
+          ['shops', `Shops (${report.byShop.length})`],
+        ] as const).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setDrillTab(k)}
+            className={`rounded-lg px-2.5 py-1.5 text-xs font-medium ${
+              drillTab === k ? 'bg-brand-dark text-white' : 'border border-line text-ink-muted'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="overflow-x-auto rounded-lg border border-line">
+        {drillTab === 'salesmen' && (
+          <table className="w-full text-left text-xs tabular-nums">
+            <thead className="border-b border-line bg-surface-muted text-ink-muted">
+              <tr>
+                <th className="px-3 py-2">Salesman</th>
+                <th className="px-3 py-2 text-right">Invoices</th>
+                <th className="px-3 py-2 text-right">Invoiced</th>
+                <th className="px-3 py-2 text-right">Returns</th>
+                <th className="px-3 py-2 text-right">Net Sales</th>
+                <th className="px-3 py-2 text-right">Cash</th>
+                <th className="px-3 py-2 text-right">UPI</th>
+                <th className="px-3 py-2 text-right">Outstanding</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {report.bySalesman.length === 0 ? (
+                <tr><td colSpan={8} className="px-3 py-6 text-center text-ink-muted">No posted invoices in this period.</td></tr>
+              ) : (
+                report.bySalesman.map((s) => (
+                  <tr key={s.salesmanUid}>
+                    <td className="px-3 py-2 font-medium text-ink">{s.salesmanName}</td>
+                    <td className="px-3 py-2 text-right">{s.invoiceCount}</td>
+                    <td className="px-3 py-2 text-right">{formatPaiseINR(s.invoicedSalesPaise)}</td>
+                    <td className="px-3 py-2 text-right text-danger">{formatPaiseINR(s.returnsPaise)}</td>
+                    <td className="px-3 py-2 text-right font-semibold">{formatPaiseINR(s.netSalesPaise)}</td>
+                    <td className="px-3 py-2 text-right text-ok">{formatPaiseINR(s.cashCollectedPaise)}</td>
+                    <td className="px-3 py-2 text-right text-ok">{formatPaiseINR(s.upiCollectedPaise)}</td>
+                    <td className="px-3 py-2 text-right text-warn">{formatPaiseINR(s.outstandingPaise)}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        )}
+
+        {drillTab === 'products' && (
+          <table className="w-full text-left text-xs tabular-nums">
+            <thead className="border-b border-line bg-surface-muted text-ink-muted">
+              <tr>
+                <th className="px-3 py-2">Product</th>
+                <th className="px-3 py-2 text-right">Qty Sold</th>
+                <th className="px-3 py-2 text-right">Returned</th>
+                <th className="px-3 py-2 text-right">Net Qty</th>
+                <th className="px-3 py-2 text-right">Discounts</th>
+                <th className="px-3 py-2 text-right">GST</th>
+                <th className="px-3 py-2 text-right">Net Sales</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {report.byProduct.length === 0 ? (
+                <tr><td colSpan={7} className="px-3 py-6 text-center text-ink-muted">No product sales in this period.</td></tr>
+              ) : (
+                report.byProduct.map((p) => (
+                  <tr key={p.itemId}>
+                    <td className="px-3 py-2 font-medium text-ink">{p.itemName} <span className="text-ink-muted">({p.unit})</span></td>
+                    <td className="px-3 py-2 text-right">{p.qtySold}</td>
+                    <td className="px-3 py-2 text-right text-danger">{p.qtyReturned}</td>
+                    <td className="px-3 py-2 text-right font-semibold">{p.netQty}</td>
+                    <td className="px-3 py-2 text-right">{formatPaiseINR(p.discountPaise)}</td>
+                    <td className="px-3 py-2 text-right">{formatPaiseINR(p.gstPaise)}</td>
+                    <td className="px-3 py-2 text-right font-semibold">{formatPaiseINR(p.netSalesPaise)}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        )}
+
+        {drillTab === 'shops' && (
+          <table className="w-full text-left text-xs tabular-nums">
+            <thead className="border-b border-line bg-surface-muted text-ink-muted">
+              <tr>
+                <th className="px-3 py-2">Shop / Customer</th>
+                <th className="px-3 py-2">Route</th>
+                <th className="px-3 py-2 text-right">Invoices</th>
+                <th className="px-3 py-2 text-right">Net Sales</th>
+                <th className="px-3 py-2 text-right">Collected</th>
+                <th className="px-3 py-2 text-right">Outstanding</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {report.byShop.length === 0 ? (
+                <tr><td colSpan={6} className="px-3 py-6 text-center text-ink-muted">No shop sales in this period.</td></tr>
+              ) : (
+                report.byShop.map((sh) => (
+                  <tr key={sh.shopId || sh.partyId}>
+                    <td className="px-3 py-2 font-medium text-ink">{sh.shopName}</td>
+                    <td className="px-3 py-2 text-ink-muted">{sh.routeName}</td>
+                    <td className="px-3 py-2 text-right">{sh.invoiceCount}</td>
+                    <td className="px-3 py-2 text-right font-semibold">{formatPaiseINR(sh.netSalesPaise)}</td>
+                    <td className="px-3 py-2 text-right text-ok">{formatPaiseINR(sh.totalCollectedPaise)}</td>
+                    <td className="px-3 py-2 text-right text-warn">{formatPaiseINR(sh.outstandingPaise)}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        )}
+      </div>
     </div>
   );
 }

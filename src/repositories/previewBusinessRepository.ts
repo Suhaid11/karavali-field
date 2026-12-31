@@ -29,6 +29,7 @@ import {
   postCreditNoteTx,
   postDebitNoteTx,
   postExpenseTx,
+  postOpeningStockTx,
   postPaymentTx,
   postPurchaseBillTx,
   postSalesInvoiceTx,
@@ -36,6 +37,7 @@ import {
   postStockTransferTx,
   reconcileStockBalancesFromLedger,
   reverseJournalTx,
+  sanitizeIdempotencyDocId,
   type StockBalanceRecord,
   type StockReconciliationReport,
   type TxPostingResult,
@@ -111,6 +113,35 @@ export class PreviewBusinessRepository implements BusinessRepository {
     }
     for (const je of ds.journals) store.seed('journalEntries', je.id, je);
     for (const aud of ds.auditLogs) store.seed('businessAuditLogs', aud.id, aud);
+    // Re-hydrate deterministic opening stock & duplicate supplier invoice guards across reloads
+    for (const move of ds.stockMovements) {
+      if (move.movementType === 'opening') {
+        const guardId = sanitizeIdempotencyDocId(`open_${move.itemId}_${move.warehouseId}`);
+        store.seed('idempotencyKeys', guardId, {
+          id: guardId,
+          key: `open_${move.itemId}_${move.warehouseId}`,
+          opType: 'opening_stock',
+          resultDocId: move.id,
+          resultDocNumber: move.refDocNumber ?? move.id,
+          createdByUid: move.createdByUid,
+          createdAtMs: move.createdAtMs,
+        });
+      }
+    }
+    for (const bill of ds.purchaseDocs) {
+      if (bill.docType === 'purchase_bill' && bill.status !== 'draft' && bill.supplierInvoiceKey) {
+        const guardId = sanitizeIdempotencyDocId(`supinv_${bill.supplierInvoiceKey}`);
+        store.seed('idempotencyKeys', guardId, {
+          id: guardId,
+          key: `supinv_${bill.supplierInvoiceKey}`,
+          opType: 'purchase_bill',
+          resultDocId: bill.id,
+          resultDocNumber: bill.docNumber,
+          createdByUid: bill.createdByUid,
+          createdAtMs: bill.postedAtMs ?? bill.createdAtMs,
+        });
+      }
+    }
     for (const [k, v] of this.sessionIdempotency.entries()) {
       store.seed('idempotencyKeys', k, v);
     }
@@ -243,6 +274,8 @@ export class PreviewBusinessRepository implements BusinessRepository {
     creditNoteDraft: SalesDocument;
     settings: BusinessSettings;
     warehouse: Warehouse;
+    quarantineWarehouse?: Warehouse;
+    priorReturnedQtyByItem?: Record<string, number>;
     itemFallbackCosts: Record<string, number>;
     idempotencyKey: string;
     actorUid: string;
@@ -307,6 +340,22 @@ export class PreviewBusinessRepository implements BusinessRepository {
     nowMs?: number;
   }): Promise<TxPostingResult> {
     return this.runPreviewTx((store) => postCashTransferTx(store, params));
+  }
+
+  postOpeningStock(params: {
+    id: string;
+    item: BusinessItem;
+    warehouse: Warehouse;
+    qty: number;
+    unitCostPaise: number;
+    movementDate: string;
+    reason?: string;
+    idempotencyKey: string;
+    actorUid: string;
+    actorName: string;
+    nowMs?: number;
+  }): Promise<TxPostingResult> {
+    return this.runPreviewTx((store) => postOpeningStockTx(store, params));
   }
 
   postStockAdjustment(params: {

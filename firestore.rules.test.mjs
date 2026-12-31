@@ -28,7 +28,7 @@ import {
 } from 'firebase/firestore';
 
 const PROJECT_ID = 'demo-karavali-feild';
-const ADMIN_EMAIL = 'mohdsuhaid5786@gmail.com';
+const ADMIN_EMAIL = 'admin.test@karavali-field.invalid';
 const SMALL_JPEG_DATA_URL = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
 
 function makeShopDoc(overrides = {}) {
@@ -380,6 +380,7 @@ test('salesman can edit own approved shop and photo (no status change, no others
   const adminDb = testEnv.authenticatedContext('admin_1', {
     email: ADMIN_EMAIL,
     email_verified: true,
+    role: 'admin',
   }).firestore();
 
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
@@ -455,6 +456,7 @@ test('visits enforce server timestamps, one open visit lock, reasons, and cross-
   const adminDb = testEnv.authenticatedContext('admin_1', {
     email: ADMIN_EMAIL,
     email_verified: true,
+    role: 'admin',
   }).firestore();
 
   const visitId = 'v_20261228_aaa11111bbb22222';
@@ -610,6 +612,7 @@ test('saleEntries enforce balance, no negatives/overpayment, same-day IST edit w
   const adminDb = testEnv.authenticatedContext('admin_1', {
     email: ADMIN_EMAIL,
     email_verified: true,
+    role: 'admin',
   }).firestore();
 
   const todayVisitId = 'v_today_aaa11111bbb22222';
@@ -985,145 +988,360 @@ test('Phase 5.1: unauthenticated, pending, disabled, and salesmen denied across 
   }
 });
 
-test('Phase 5.1: admin enforces strict schemas, immutability, balanced journals, monotonic sequences, and payment projections', async () => {
+test('Phase 5.6: direct client writes to authoritative ledger collections denied for BOTH Admin and Salesman; Admin limited to drafts only', async () => {
   const adminDb = testEnv.authenticatedContext('admin_1', {
     email: ADMIN_EMAIL,
     email_verified: true,
+    role: 'admin',
   }).firestore();
 
-  // Valid balanced journal succeeds; unbalanced or update/delete fails
-  await assertSucceeds(setDoc(doc(adminDb, 'journalEntries', 'je_valid_1'), {
-    id: 'je_valid_1',
-    schemaVersion: 1,
-    entryDate: '2026-12-28',
-    totalDebitPaise: 10000,
-    totalCreditPaise: 10000,
-    status: 'posted',
-    lines: [
-      { accountId: 'acc_cash', debitPaise: 10000, creditPaise: 0 },
-      { accountId: 'acc_sales', debitPaise: 0, creditPaise: 10000 },
-    ],
-    createdAt: serverTimestamp(),
-    createdByUid: 'admin_1',
-  }));
-  await assertFails(setDoc(doc(adminDb, 'journalEntries', 'je_unbal_1'), {
-    id: 'je_unbal_1',
-    schemaVersion: 1,
-    entryDate: '2026-12-28',
-    totalDebitPaise: 10000,
-    totalCreditPaise: 9900,
-    status: 'posted',
-    lines: [
-      { accountId: 'acc_cash', debitPaise: 10000, creditPaise: 0 },
-      { accountId: 'acc_sales', debitPaise: 0, creditPaise: 9900 },
-    ],
-    createdAt: serverTimestamp(),
-    createdByUid: 'admin_1',
-  }));
-  await assertFails(updateDoc(doc(adminDb, 'journalEntries', 'je_valid_1'), {
-    totalDebitPaise: 20000,
-    totalCreditPaise: 20000,
-  }));
-  await assertFails(deleteDoc(doc(adminDb, 'journalEntries', 'je_valid_1')));
+  // Direct client writes to ALL authoritative ledger/sequence/audit collections DENIED even for Admin
+  const SERVER_ONLY_COLLECTIONS = [
+    'payments',
+    'expenses',
+    'cashBankTransfers',
+    'stockMovements',
+    'stockBalances',
+    'journalEntries',
+    'documentSequences',
+    'idempotencyKeys',
+    'businessAuditLogs',
+    'migrationManifests',
+  ];
+  for (const col of SERVER_ONLY_COLLECTIONS) {
+    await assertFails(
+      setDoc(doc(adminDb, col, 'direct_client_write_1'), {
+        id: 'direct_client_write_1',
+        schemaVersion: 1,
+        createdAt: serverTimestamp(),
+        createdByUid: 'admin_1',
+      }),
+    );
+  }
 
-  // Forged createdByUid denied on immutable collections
-  await assertFails(setDoc(doc(adminDb, 'idempotencyKeys', 'idem_forged'), {
-    id: 'idem_forged',
-    resultDocId: 'inv_1',
-    createdAt: serverTimestamp(),
-    createdByUid: 'salesman_1',
-  }));
+  // Admin client CAN create and edit a quotation/invoice DRAFT (status == 'draft', docNumber == '')
+  await assertSucceeds(
+    setDoc(doc(adminDb, 'salesDocuments', 'qt_draft_1'), {
+      id: 'qt_draft_1',
+      schemaVersion: 1,
+      docType: 'quotation',
+      docNumber: '',
+      docDate: '2026-12-29',
+      status: 'draft',
+      grandTotalPaise: 50000,
+      paidPaise: 0,
+      balancePaise: 50000,
+      lines: [{ itemId: 'i1', qty: 1 }],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      createdByUid: 'admin_1',
+      updatedByUid: 'admin_1',
+    }),
+  );
+  await assertSucceeds(
+    updateDoc(doc(adminDb, 'salesDocuments', 'qt_draft_1'), {
+      grandTotalPaise: 60000,
+      balancePaise: 60000,
+      updatedAt: serverTimestamp(),
+      updatedByUid: 'admin_1',
+    }),
+  );
 
-  // Create-once idempotencyKey cannot be overwritten or deleted
-  await assertSucceeds(setDoc(doc(adminDb, 'idempotencyKeys', 'idem_ok_1'), {
-    id: 'idem_ok_1',
-    resultDocId: 'inv_1',
-    createdAt: serverTimestamp(),
-    createdByUid: 'admin_1',
-  }));
-  await assertFails(setDoc(doc(adminDb, 'idempotencyKeys', 'idem_ok_1'), {
-    id: 'idem_ok_1',
-    resultDocId: 'inv_2',
-    createdAt: serverTimestamp(),
-    createdByUid: 'admin_1',
-  }));
-  await assertFails(deleteDoc(doc(adminDb, 'idempotencyKeys', 'idem_ok_1')));
+  // Admin client CANNOT promote a draft directly to 'posted' (must go via trusted server Admin SDK!)
+  await assertFails(
+    updateDoc(doc(adminDb, 'salesDocuments', 'qt_draft_1'), {
+      status: 'posted',
+      docNumber: 'KF/26-27/0001',
+      updatedAt: serverTimestamp(),
+      updatedByUid: 'admin_1',
+    }),
+  );
 
-  // Monotonic documentSequences (+1 only)
-  await assertSucceeds(setDoc(doc(adminDb, 'documentSequences', 'invoice_2026-27'), {
-    id: 'invoice_2026-27',
-    docType: 'invoice',
-    financialYear: '2026-27',
-    prefix: 'KF',
-    lastNumber: 1,
-    updatedAt: serverTimestamp(),
-  }));
-  await assertFails(updateDoc(doc(adminDb, 'documentSequences', 'invoice_2026-27'), {
-    lastNumber: 5,
-    updatedAt: serverTimestamp(),
-  }));
-  await assertFails(updateDoc(doc(adminDb, 'documentSequences', 'invoice_2026-27'), {
-    lastNumber: 1,
-    updatedAt: serverTimestamp(),
-  }));
-  await assertSucceeds(updateDoc(doc(adminDb, 'documentSequences', 'invoice_2026-27'), {
-    lastNumber: 2,
-    updatedAt: serverTimestamp(),
-  }));
+  // Admin client CANNOT directly create a 'posted' invoice or credit note
+  await assertFails(
+    setDoc(doc(adminDb, 'salesDocuments', 'inv_direct_posted'), {
+      id: 'inv_direct_posted',
+      schemaVersion: 1,
+      docType: 'invoice',
+      docNumber: 'KF/26-27/0001',
+      docDate: '2026-12-29',
+      status: 'posted',
+      grandTotalPaise: 50000,
+      paidPaise: 0,
+      balancePaise: 50000,
+      lines: [{ itemId: 'i1', qty: 1 }],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      createdByUid: 'admin_1',
+      updatedByUid: 'admin_1',
+    }),
+  );
+  await assertFails(deleteDoc(doc(adminDb, 'salesDocuments', 'qt_draft_1')));
 
-  // Posted sales invoice: body edit denied, payment projection allowed, delete denied
-  await assertSucceeds(setDoc(doc(adminDb, 'salesDocuments', 'inv_posted_1'), {
-    id: 'inv_posted_1',
-    schemaVersion: 1,
-    docType: 'invoice',
-    docNumber: 'KF/26-27/0001',
-    docDate: '2026-12-28',
-    status: 'posted',
-    grandTotalPaise: 50000,
-    paidPaise: 0,
-    balancePaise: 50000,
-    lines: [{ itemId: 'i1', qty: 1 }],
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-    createdByUid: 'admin_1',
-    updatedByUid: 'admin_1',
-  }));
-  await assertFails(updateDoc(doc(adminDb, 'salesDocuments', 'inv_posted_1'), {
-    grandTotalPaise: 10000,
-    updatedAt: serverTimestamp(),
-    updatedByUid: 'admin_1',
-  }));
-  await assertSucceeds(updateDoc(doc(adminDb, 'salesDocuments', 'inv_posted_1'), {
-    paidPaise: 20000,
-    balancePaise: 30000,
-    status: 'partially_paid',
-    updatedAt: serverTimestamp(),
-    updatedByUid: 'admin_1',
-  }));
-  await assertFails(deleteDoc(doc(adminDb, 'salesDocuments', 'inv_posted_1')));
-
-  // Immutable stockMovements & migrationManifests reject updates/deletes
-  await assertSucceeds(setDoc(doc(adminDb, 'stockMovements', 'sm_1'), {
-    id: 'sm_1',
-    schemaVersion: 1,
-    movementType: 'opening',
-    movementDate: '2026-12-28',
-    qtyDelta: 10,
-    unitCostPaise: 1000,
-    createdAt: serverTimestamp(),
-    createdByUid: 'admin_1',
-  }));
-  await assertFails(updateDoc(doc(adminDb, 'stockMovements', 'sm_1'), { qtyDelta: 99 }));
-  await assertFails(deleteDoc(doc(adminDb, 'stockMovements', 'sm_1')));
-
-  await assertSucceeds(setDoc(doc(adminDb, 'migrationManifests', 'mig_test_1'), {
-    id: 'mig_test_1',
-    schemaVersion: 1,
-    sourceEnv: 'preview_local_storage',
-    targetEnv: 'emulator',
-    createdAt: serverTimestamp(),
-    createdByUid: 'admin_1',
-  }));
-  await assertFails(updateDoc(doc(adminDb, 'migrationManifests', 'mig_test_1'), { targetEnv: 'dry_run' }));
-  await assertFails(deleteDoc(doc(adminDb, 'migrationManifests', 'mig_test_1')));
+  // Admin CAN still manage master data (items, warehouses, parties, cashBankAccounts)
+  await assertSucceeds(
+    setDoc(doc(adminDb, 'items', 'item_master_1'), {
+      id: 'item_master_1',
+      schemaVersion: 1,
+      kind: 'product',
+      name: 'Sunflower Oil 1L',
+      sellingPricePaise: 15000,
+      purchaseCostPaise: 12000,
+      trackStock: true,
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      createdByUid: 'admin_1',
+      updatedByUid: 'admin_1',
+    }),
+  );
 });
+
+test('Phase 5.5: Salesman can create minimal active shop on own permitted route, cannot attach to another salesman route', async () => {
+  const s2Db = testEnv.authenticatedContext('salesman_2', {
+    email: 'sales2@example.com',
+    email_verified: true,
+  }).firestore();
+  const s1Db = testEnv.authenticatedContext('salesman_1', {
+    email: 'sales1@example.com',
+    email_verified: true,
+  }).firestore();
+
+  const minimalShopOnOwnRoute = {
+    id: 'shop_p55_own_route_1',
+    clientId: 'shop_p55_own_route_1',
+    shopName: 'Kolar Milk & Kirana',
+    ownerName: '',
+    phone: '',
+    floorUnit: '',
+    street: '',
+    area: 'Whitefield',
+    landmark: '',
+    town: 'Bengaluru',
+    pinCode: '',
+    lat: 12.9712,
+    lng: 77.7511,
+    gpsAccuracyM: 12,
+    addressStatus: 'manual',
+    photoUrl: '',
+    remarks: '',
+    routeId: 'route_east',
+    status: 'approved',
+    createdByUid: 'salesman_2',
+    createdByName: 'Suresh Rao',
+    createdByRole: 'salesman',
+    approvedByUid: 'salesman_2',
+    rejectionReason: '',
+    assignedSalesmanUids: ['salesman_2'],
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  // Salesman 2 creates minimal active shop on their own route (route_east) + appends stop
+  const ownBatch = writeBatch(s2Db);
+  ownBatch.set(doc(s2Db, 'shops', 'shop_p55_own_route_1'), minimalShopOnOwnRoute);
+  ownBatch.update(doc(s2Db, 'routes', 'route_east'), {
+    shopIds: ['shop_admin_assigned', 'shop_p55_own_route_1'],
+    updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(ownBatch.commit());
+
+  // Salesman 1 CANNOT create an active shop on salesman_2's route_east
+  await assertFails(
+    setDoc(doc(s1Db, 'shops', 'shop_p55_forged_1'), {
+      ...minimalShopOnOwnRoute,
+      id: 'shop_p55_forged_1',
+      clientId: 'shop_p55_forged_1',
+      createdByUid: 'salesman_1',
+      approvedByUid: 'salesman_1',
+      assignedSalesmanUids: ['salesman_1'],
+    }),
+  );
+
+  // Salesman 2 CANNOT remove existing shops or rename their route
+  await assertFails(
+    updateDoc(doc(s2Db, 'routes', 'route_east'), {
+      name: 'Hijacked Route',
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  await assertFails(
+    updateDoc(doc(s2Db, 'routes', 'route_east'), {
+      shopIds: ['shop_p55_own_route_1'],
+      updatedAt: serverTimestamp(),
+    }),
+  );
+});
+
+test('Phase 5.7 Security Matrix: strict isAdmin() AND policy (claim + admins/{uid} + active admin users/{uid}) fails closed on stale claims, missing directory, inactive admins, and conflicts', async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const now = serverTimestamp();
+
+    // Seed a business item to test Admin read boundary
+    await setDoc(doc(db, 'items', 'item_sec_check'), {
+      id: 'item_sec_check',
+      schemaVersion: 1,
+      kind: 'product',
+      name: 'Security Check Item',
+      sellingPricePaise: 10000,
+      purchaseCostPaise: 8000,
+      trackStock: true,
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+      createdByUid: 'admin_1',
+      updatedByUid: 'admin_1',
+    });
+
+    // Case 2 fixture: user with users/{uid}.role='admin' active=true, token claim role='admin', but NO admins/{uid} doc
+    await setDoc(doc(db, 'users', 'admin_no_dir'), {
+      uid: 'admin_no_dir',
+      email: 'admin-nodir@karavali-field.invalid',
+      displayName: 'Admin Missing Dir',
+      phone: '',
+      role: 'admin',
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Case 3 fixture: admins/{uid} + active admin user doc, tested WITHOUT role='admin' claim
+    await setDoc(doc(db, 'admins', 'admin_no_claim'), {
+      uid: 'admin_no_claim',
+      email: 'admin-noclaim@karavali-field.invalid',
+      grantedAt: now,
+    });
+    await setDoc(doc(db, 'users', 'admin_no_claim'), {
+      uid: 'admin_no_claim',
+      email: 'admin-noclaim@karavali-field.invalid',
+      displayName: 'Admin Missing Claim',
+      phone: '',
+      role: 'admin',
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Case 4 fixture: disabled/inactive Admin (active: false) even WITH admins/{uid} + admin claim
+    await setDoc(doc(db, 'admins', 'admin_inactive'), {
+      uid: 'admin_inactive',
+      email: 'admin-inactive@karavali-field.invalid',
+      grantedAt: now,
+    });
+    await setDoc(doc(db, 'users', 'admin_inactive'), {
+      uid: 'admin_inactive',
+      email: 'admin-inactive@karavali-field.invalid',
+      displayName: 'Inactive Admin',
+      phone: '',
+      role: 'admin',
+      active: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Case 5 fixture: role conflict (admins/{uid} exists, but users/{uid}.role == 'salesman')
+    await setDoc(doc(db, 'admins', 'admin_conflict'), {
+      uid: 'admin_conflict',
+      email: 'admin-conflict@karavali-field.invalid',
+      grantedAt: now,
+    });
+    await setDoc(doc(db, 'users', 'admin_conflict'), {
+      uid: 'admin_conflict',
+      email: 'admin-conflict@karavali-field.invalid',
+      displayName: 'Conflicted User',
+      phone: '',
+      role: 'salesman',
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Case 6 fixture: revoked/demoted Admin (admins/{uid} deleted, users/{uid}.role == 'salesman', stale token role == 'admin')
+    await setDoc(doc(db, 'users', 'admin_demoted'), {
+      uid: 'admin_demoted',
+      email: 'admin-demoted@karavali-field.invalid',
+      displayName: 'Demoted Admin',
+      phone: '',
+      role: 'salesman',
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  // 1. Valid Admin (claim + admins/{uid} + active admin users/{uid}) -> ALLOW
+  const validAdminDb = testEnv.authenticatedContext('admin_1', {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+    role: 'admin',
+  }).firestore();
+  await assertSucceeds(getDoc(doc(validAdminDb, 'items', 'item_sec_check')));
+  await assertSucceeds(getDoc(doc(validAdminDb, 'shops', 'shop_one')));
+
+  // 2. Admin claim WITHOUT admins/{uid} directory record -> DENY (even on Field shops!)
+  const noDirDb = testEnv.authenticatedContext('admin_no_dir', {
+    email: 'admin-nodir@karavali-field.invalid',
+    email_verified: true,
+    role: 'admin',
+  }).firestore();
+  await assertFails(getDoc(doc(noDirDb, 'items', 'item_sec_check')));
+  await assertFails(getDoc(doc(noDirDb, 'shops', 'shop_one')));
+
+  // 3. admins/{uid} directory record WITHOUT valid role='admin' claim -> DENY
+  const noClaimDb = testEnv.authenticatedContext('admin_no_claim', {
+    email: 'admin-noclaim@karavali-field.invalid',
+    email_verified: true,
+  }).firestore();
+  await assertFails(getDoc(doc(noClaimDb, 'items', 'item_sec_check')));
+  await assertFails(getDoc(doc(noClaimDb, 'shops', 'shop_one')));
+
+  // 4. Disabled / inactive Admin (active: false) -> DENY everywhere
+  const inactiveAdminDb = testEnv.authenticatedContext('admin_inactive', {
+    email: 'admin-inactive@karavali-field.invalid',
+    email_verified: true,
+    role: 'admin',
+  }).firestore();
+  await assertFails(getDoc(doc(inactiveAdminDb, 'items', 'item_sec_check')));
+  await assertFails(getDoc(doc(inactiveAdminDb, 'shops', 'shop_one')));
+
+  // 5. Role conflict (admins/{uid} + users/{uid}.role=='salesman') -> DENY with either claim
+  const conflictAsAdminDb = testEnv.authenticatedContext('admin_conflict', {
+    email: 'admin-conflict@karavali-field.invalid',
+    email_verified: true,
+    role: 'admin',
+  }).firestore();
+  const conflictAsSalesmanDb = testEnv.authenticatedContext('admin_conflict', {
+    email: 'admin-conflict@karavali-field.invalid',
+    email_verified: true,
+    role: 'salesman',
+  }).firestore();
+  await assertFails(getDoc(doc(conflictAsAdminDb, 'items', 'item_sec_check')));
+  await assertFails(getDoc(doc(conflictAsSalesmanDb, 'items', 'item_sec_check')));
+  await assertFails(getDoc(doc(conflictAsSalesmanDb, 'shops', 'shop_one')));
+
+  // 6. Revoked / demoted Admin with stale role='admin' claim -> DENY on both Admin and Field collections
+  const demotedDb = testEnv.authenticatedContext('admin_demoted', {
+    email: 'admin-demoted@karavali-field.invalid',
+    email_verified: true,
+    role: 'admin',
+  }).firestore();
+  await assertFails(getDoc(doc(demotedDb, 'items', 'item_sec_check')));
+  await assertFails(getDoc(doc(demotedDb, 'shops', 'shop_one')));
+
+  // 7. Normal active Salesman -> DENY Admin business collection, ALLOW own assigned Field shop
+  const salesmanDb = testEnv.authenticatedContext('salesman_2', {
+    email: 'sales2@example.com',
+    email_verified: true,
+    role: 'salesman',
+  }).firestore();
+  await assertFails(getDoc(doc(salesmanDb, 'items', 'item_sec_check')));
+  await assertSucceeds(getDoc(doc(salesmanDb, 'shops', 'shop_admin_assigned')));
+
+  // 8. Unauthenticated user -> DENY everywhere
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(getDoc(doc(unauthDb, 'items', 'item_sec_check')));
+  await assertFails(getDoc(doc(unauthDb, 'shops', 'shop_admin_assigned')));
+});
+
+

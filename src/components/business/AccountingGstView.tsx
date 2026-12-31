@@ -3,38 +3,40 @@ import { AlertTriangle, CheckCircle2, RotateCcw } from 'lucide-react';
 import type { JournalEntry } from '../../businessTypes';
 import type { BusinessDataset } from '../../data/sampleBusinessData';
 import type { BusinessStrings } from '../../i18n/businessTranslations';
+import type { BusinessRepository } from '../../repositories/businessRepository';
+import { formatPaiseINR } from '../../utils/billing';
 import {
-  allocateNextDocumentNumber,
-  formatPaiseINR,
-  getIndianFinancialYear,
-} from '../../utils/billing';
-import {
-  buildReversalJournal,
   computeBalanceSheet,
   computeCashFlow,
   computeGstPrepReport,
   computeProfitAndLoss,
   computeTrialBalance,
 } from '../../utils/accounting';
-import { makeBizId } from '../../utils/businessStore';
 import { getIndiaDateString } from '../../utils/routes';
 
 interface AccountingGstViewProps {
   dataset: BusinessDataset;
+  repo: BusinessRepository;
   actorUid: string;
   actorName: string;
+  postingDisabled?: boolean;
   bt: BusinessStrings;
-  onUpdateDataset: (next: BusinessDataset) => void;
+  onRefreshDataset: () => Promise<void>;
 }
 
 export function AccountingGstView({
   dataset,
+  repo,
   actorUid,
   actorName,
+  postingDisabled = false,
   bt,
-  onUpdateDataset,
+  onRefreshDataset,
 }: AccountingGstViewProps) {
   const [tab, setTab] = useState<'tb' | 'pnl' | 'bs' | 'cf' | 'journals' | 'coa' | 'gst'>('pnl');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
+  const [reversingId, setReversingId] = useState<string | null>(null);
 
   const tb = useMemo(() => computeTrialBalance(dataset.accounts, dataset.journals), [dataset.accounts, dataset.journals]);
   const pnl = useMemo(() => computeProfitAndLoss(dataset.accounts, dataset.journals), [dataset.accounts, dataset.journals]);
@@ -42,36 +44,29 @@ export function AccountingGstView({
   const cf = useMemo(() => computeCashFlow(dataset.journals), [dataset.journals]);
   const gst = useMemo(() => computeGstPrepReport(dataset.salesDocs, dataset.purchaseDocs), [dataset.salesDocs, dataset.purchaseDocs]);
 
-  const handleReverseJournal = (je: JournalEntry) => {
-    if (je.status === 'reversed' || je.reversalOfId) return;
-    const today = getIndiaDateString();
-    const fy = getIndianFinancialYear(today);
-    const nowMs = Date.now();
-    const seq = allocateNextDocumentNumber(dataset.sequences, 'journal', 'JE', fy);
-    const revId = makeBizId('je_rev');
-    const rev = buildReversalJournal(je, revId, seq.nextNumber, today, actorUid, nowMs);
-
-    onUpdateDataset({
-      ...dataset,
-      journals: [
-        ...dataset.journals.map((j) => (j.id === je.id ? { ...j, status: 'reversed' as const, reversedById: revId } : j)),
-        rev,
-      ],
-      sequences: seq.updatedSequences,
-      auditLogs: [
-        {
-          id: makeBizId('bal'),
-          entityType: 'journal',
-          entityId: revId,
-          action: 'reverse',
-          summary: `Reversed journal ${je.entryNumber} with ${rev.entryNumber}`,
-          actorUid,
-          actorName,
-          createdAtMs: nowMs,
-        },
-        ...dataset.auditLogs,
-      ],
-    });
+  const handleReverseJournal = async (je: JournalEntry) => {
+    if (je.status === 'reversed' || je.reversalOfId || reversingId) return;
+    setErrorMsg('');
+    setInfoMsg('');
+    if (postingDisabled) {
+      setErrorMsg('Journal reversal in Emulator mode is blocked pending Java 21+ verification.');
+      return;
+    }
+    setReversingId(je.id);
+    try {
+      const res = await repo.reverseJournal({
+        originalJournalId: je.id,
+        reversalDate: getIndiaDateString(),
+        actorUid,
+        actorName,
+      });
+      await onRefreshDataset();
+      setInfoMsg(`Posted reversal journal ${res.docNumber} for ${je.entryNumber}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to reverse journal.');
+    } finally {
+      setReversingId(null);
+    }
   };
 
   return (
@@ -83,6 +78,9 @@ export function AccountingGstView({
           TB & BS: {tb.balanced && bs.balanced ? bt.balancedStatus : bt.unbalancedWarning}
         </span>
       </div>
+
+      {errorMsg && <p className="rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger">{errorMsg}</p>}
+      {infoMsg && <p className="rounded-lg bg-ok-soft px-3 py-2 text-xs text-ok">{infoMsg}</p>}
 
       <div className="flex flex-wrap gap-2">
         {([

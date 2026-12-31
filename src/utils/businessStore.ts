@@ -1,5 +1,5 @@
 import type { BusinessDataset } from '../data/sampleBusinessData';
-import { createSampleBusinessDataset } from '../data/sampleBusinessData';
+import { createEmptyBusinessDataset } from '../data/sampleBusinessData';
 
 export const BIZ_KEYS = {
   settings: 'beatadda_preview_biz_settings',
@@ -39,18 +39,19 @@ function writeJson<T>(key: string, val: T): void {
 }
 
 /**
- * Loads the Phase 5 business dataset from isolated preview localStorage keys.
- * Never writes to production Firestore automatically while Phase 4.1 release gates remain open.
+ * Loads the business dataset from isolated preview localStorage keys.
+ * Phase 5.5: Initializes a clean, empty operational workspace (no synthetic parties, items,
+ * invoices, purchases, or stock movements) while preserving all 16 beatadda_preview_biz_* keys.
  */
 export function loadBusinessDataset(): BusinessDataset {
-  const alreadySeeded = readJson<boolean>(BIZ_KEYS.seeded, false);
-  if (!alreadySeeded) {
-    const seed = createSampleBusinessDataset();
-    saveBusinessDataset(seed);
+  const alreadyInitialized = readJson<boolean>(BIZ_KEYS.seeded, false);
+  if (!alreadyInitialized) {
+    const clean = createEmptyBusinessDataset();
+    saveBusinessDataset(clean);
     writeJson(BIZ_KEYS.seeded, true);
-    return seed;
+    return clean;
   }
-  const fallback = createSampleBusinessDataset();
+  const fallback = createEmptyBusinessDataset();
   return {
     settings: readJson(BIZ_KEYS.settings, fallback.settings),
     parties: readJson(BIZ_KEYS.parties, fallback.parties),
@@ -88,11 +89,14 @@ export function saveBusinessDataset(ds: BusinessDataset): void {
   writeJson(BIZ_KEYS.auditLogs, ds.auditLogs);
 }
 
+/**
+ * Resets local preview storage to a clean empty operational dataset (no synthetic sample records).
+ */
 export function resetSampleBusinessDataset(): BusinessDataset {
-  const seed = createSampleBusinessDataset();
-  saveBusinessDataset(seed);
+  const clean = createEmptyBusinessDataset();
+  saveBusinessDataset(clean);
   writeJson(BIZ_KEYS.seeded, true);
-  return seed;
+  return clean;
 }
 
 export function makeBizId(prefix: string): string {

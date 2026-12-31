@@ -37,7 +37,9 @@ import {
   Map as MapIcon,
   MapPin,
   Navigation,
+  Package,
   Plus,
+  Receipt,
   RefreshCw,
   Route as RouteIcon,
   Search,
@@ -77,15 +79,7 @@ import type {
 } from './types';
 import { LANGUAGE_OPTIONS, TRANSLATIONS } from './i18n/translations';
 import { BUSINESS_TRANSLATIONS } from './i18n/businessTranslations';
-import {
-  SAMPLE_ROUTES,
-  SAMPLE_SALES,
-  SAMPLE_SALE_LOGS,
-  SAMPLE_SHOP_LOGS,
-  SAMPLE_SHOPS,
-  SAMPLE_USERS,
-  SAMPLE_VISITS,
-} from './data/sampleData';
+import { SAMPLE_USERS } from './data/sampleData';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { buildNavigationLink, detectNavPlatform, formatShopAddress } from './utils/geo';
 import { estimateDataUrlBytes, MAX_PHOTO_BYTES } from './utils/image';
@@ -149,8 +143,9 @@ import { SyncStatusBar } from './components/SyncStatusBar';
 import { fetchAllCursorPages, mergeRecordsById } from './utils/pagination';
 
 const BusinessSuiteView = lazy(() => import('./components/business/BusinessSuiteView'));
+const SalesmanDistributorView = lazy(() => import('./components/SalesmanDistributorView'));
 
-type ActiveTab = 'today' | 'shops' | 'routes' | 'sheet' | 'business' | 'team' | 'settings';
+type ActiveTab = 'today' | 'shops' | 'my_sales' | 'my_stock' | 'routes' | 'sheet' | 'business' | 'team' | 'settings';
 type StatusFilter = 'all' | ShopStatus;
 type MobileViewMode = 'list' | 'map';
 
@@ -196,6 +191,14 @@ function docToShop(id: string, data: Record<string, unknown>): Shop {
     assignedSalesmanUids: Array.isArray(data.assignedSalesmanUids)
       ? data.assignedSalesmanUids.map((u) => String(u))
       : [],
+    routeId: typeof data.routeId === 'string' && data.routeId ? data.routeId : undefined,
+    displayAddress:
+      typeof data.displayAddress === 'string' && data.displayAddress ? data.displayAddress : undefined,
+    state: typeof data.state === 'string' && data.state ? data.state : undefined,
+    placeCategory:
+      typeof data.placeCategory === 'string' && data.placeCategory ? data.placeCategory : undefined,
+    mapFeatureId:
+      typeof data.mapFeatureId === 'string' && data.mapFeatureId ? data.mapFeatureId : undefined,
     createdAtMs: tsToMs(data.createdAt),
     updatedAtMs: tsToMs(data.updatedAt),
   };
@@ -338,6 +341,10 @@ function KaravaliFieldApp() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [shops, setShops] = useState<Shop[]>([]);
+  const [pendingInvoiceTarget, setPendingInvoiceTarget] = useState<{
+    shop: Shop;
+    route: RoutePlan | null;
+  } | null>(null);
   const [routes, setRoutes] = useState<RoutePlan[]>([]);
   const [visits, setVisits] = useState<VisitRecord[]>([]);
   const [sales, setSales] = useState<SaleEntry[]>([]);
@@ -411,6 +418,7 @@ function KaravaliFieldApp() {
 
       try {
         const isBootstrappedAdmin =
+          Boolean(BOOTSTRAP_ADMIN_EMAIL) &&
           fbUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() &&
           fbUser.emailVerified;
 
@@ -465,7 +473,7 @@ function KaravaliFieldApp() {
         const msg = error instanceof Error ? error.message : String(error);
         console.error('Firebase user profile load error:', msg);
         setAuthError(
-          `Signed in with Google, but Firestore could not load your profile (${msg}). Make sure Firestore Database is created in Firebase project "karavali-feild" and the rules from firestore.rules are published.`,
+          `Signed in with Google, but Firestore could not load your profile (${msg}). Make sure Firestore Database is created in Firebase project "karavali-feild-route" and the rules from firestore.rules are published.`,
         );
       } finally {
         setAuthReady(true);
@@ -861,13 +869,15 @@ function KaravaliFieldApp() {
   };
 
   const handleStartPreview = (role: UserRole = 'admin') => {
+    // Phase 5.5: Clean operational baseline — no synthetic shops, routes, visits, or sales auto-seeded.
+    // SAMPLE_USERS is retained solely so Admin/Salesman Preview role switching works out of the box.
     const storedUsers = loadStoredJson<AppUser[]>(PREVIEW_USERS_KEY, SAMPLE_USERS);
-    const storedShops = loadStoredJson<Shop[]>(PREVIEW_SHOPS_KEY, SAMPLE_SHOPS);
-    const storedRoutes = loadStoredJson<RoutePlan[]>(PREVIEW_ROUTES_KEY, SAMPLE_ROUTES);
-    const storedVisits = loadStoredJson<VisitRecord[]>(PREVIEW_VISITS_KEY, SAMPLE_VISITS);
-    const storedSales = loadStoredJson<SaleEntry[]>(PREVIEW_SALES_KEY, SAMPLE_SALES);
-    const storedShopLogs = loadStoredJson<ShopChangeLog[]>(PREVIEW_SHOP_LOGS_KEY, SAMPLE_SHOP_LOGS);
-    const storedSaleLogs = loadStoredJson<SaleChangeLog[]>(PREVIEW_SALE_LOGS_KEY, SAMPLE_SALE_LOGS);
+    const storedShops = loadStoredJson<Shop[]>(PREVIEW_SHOPS_KEY, []);
+    const storedRoutes = loadStoredJson<RoutePlan[]>(PREVIEW_ROUTES_KEY, []);
+    const storedVisits = loadStoredJson<VisitRecord[]>(PREVIEW_VISITS_KEY, []);
+    const storedSales = loadStoredJson<SaleEntry[]>(PREVIEW_SALES_KEY, []);
+    const storedShopLogs = loadStoredJson<ShopChangeLog[]>(PREVIEW_SHOP_LOGS_KEY, []);
+    const storedSaleLogs = loadStoredJson<SaleChangeLog[]>(PREVIEW_SALE_LOGS_KEY, []);
     const storedLocks = loadStoredJson<Record<string, ActiveVisitLock>>(PREVIEW_ACTIVE_VISITS_KEY, {});
     saveStoredJson(PREVIEW_USERS_KEY, storedUsers);
     saveStoredJson(PREVIEW_SHOPS_KEY, storedShops);
@@ -907,7 +917,7 @@ function KaravaliFieldApp() {
     setStatusFilter('all');
     if (role === 'salesman') {
       setActiveTab('today');
-    } else if (activeTab === 'today') {
+    } else if (activeTab === 'today' || activeTab === 'my_sales' || activeTab === 'my_stock') {
       setActiveTab('routes');
     }
   };
@@ -1314,10 +1324,24 @@ function KaravaliFieldApp() {
     const shopId = draft.id || draft.clientId;
     const isEditing = Boolean(draft.id);
     const now = Date.now();
+    const candidateRoute = draft.routeId
+      ? routes.find((r) => r.id === draft.routeId)
+      : undefined;
+    const permittedSelectedRoute =
+      candidateRoute &&
+      (currentUser.role === 'admin' || candidateRoute.salesmanUid === currentUser.uid)
+        ? candidateRoute
+        : undefined;
+
+    if (draft.routeId && !permittedSelectedRoute) {
+      throw new Error('Selected route is not permitted for your account.');
+    }
+
+    // Phase 5.5: Immediate active availability when created on a permitted route (even by salesman).
     const initialStatus: ShopStatus =
       isEditing && editingShop
         ? editingShop.status
-        : currentUser.role === 'admin'
+        : currentUser.role === 'admin' || Boolean(permittedSelectedRoute)
           ? 'approved'
           : 'pending_approval';
 
@@ -1334,6 +1358,13 @@ function KaravaliFieldApp() {
           ? makeShopPhotoRef(shopId)
           : draft.photoUrl
         : draft.localPhotoDataUrl || draft.photoUrl || '';
+
+    const assignedSalesmanUids =
+      isEditing && editingShop
+        ? editingShop.assignedSalesmanUids || []
+        : permittedSelectedRoute
+          ? [permittedSelectedRoute.salesmanUid]
+          : [];
 
     const shopRecord: Shop = {
       id: shopId,
@@ -1353,6 +1384,12 @@ function KaravaliFieldApp() {
       addressStatus: draft.addressStatus,
       photoUrl: finalPhotoUrl,
       remarks: (draft.remarks || '').slice(0, 500),
+      routeId: permittedSelectedRoute?.id ?? editingShop?.routeId,
+      displayAddress: draft.displayAddress,
+      state: draft.state,
+      placeCategory: draft.placeCategory,
+      mapFeatureId: draft.mapFeatureId,
+      assignedSalesmanUids,
       status: initialStatus,
       createdByUid: editingShop ? editingShop.createdByUid : currentUser.uid,
       createdByName: editingShop ? editingShop.createdByName : currentUser.displayName,
@@ -1502,10 +1539,22 @@ function KaravaliFieldApp() {
             createdByRole: currentUser.role,
             approvedByUid: initialStatus === 'approved' ? currentUser.uid : '',
             rejectionReason: '',
-            assignedSalesmanUids: [],
+            assignedSalesmanUids,
+            ...(permittedSelectedRoute ? { routeId: permittedSelectedRoute.id } : {}),
+            ...(shopRecord.displayAddress ? { displayAddress: shopRecord.displayAddress } : {}),
+            ...(shopRecord.state ? { state: shopRecord.state } : {}),
+            ...(shopRecord.placeCategory ? { placeCategory: shopRecord.placeCategory } : {}),
+            ...(shopRecord.mapFeatureId ? { mapFeatureId: shopRecord.mapFeatureId } : {}),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+
+          if (permittedSelectedRoute && !permittedSelectedRoute.shopIds.includes(shopId)) {
+            batch.update(doc(db, 'routes', permittedSelectedRoute.id), {
+              shopIds: [...permittedSelectedRoute.shopIds, shopId],
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
 
         await batch.commit();
@@ -1539,6 +1588,17 @@ function KaravaliFieldApp() {
         saveStoredJson(PREVIEW_SHOPS_KEY, next);
         return next;
       });
+      if (!isEditing && permittedSelectedRoute && !permittedSelectedRoute.shopIds.includes(shopId)) {
+        setRoutes((prev) => {
+          const next = prev.map((r) =>
+            r.id === permittedSelectedRoute.id
+              ? { ...r, shopIds: [...r.shopIds, shopId], updatedAtMs: now }
+              : r,
+          );
+          saveStoredJson(PREVIEW_ROUTES_KEY, next);
+          return next;
+        });
+      }
       if (isEditing && editingShop && shopChanges.length > 0) {
         const logEntry: ShopChangeLog = {
           id: generateClientId('slog'),
@@ -1548,6 +1608,30 @@ function KaravaliFieldApp() {
           changedByName: currentUser.displayName,
           changedByRole: currentUser.role,
           changes: shopChanges,
+          changedAtMs: now,
+        };
+        setShopLogs((prev) => {
+          const next = [logEntry, ...prev];
+          saveStoredJson(PREVIEW_SHOP_LOGS_KEY, next);
+          return next;
+        });
+      } else if (!isEditing) {
+        const logEntry: ShopChangeLog = {
+          id: generateClientId('slog'),
+          shopId: localRecord.id,
+          shopName: localRecord.shopName,
+          changedByUid: currentUser.uid,
+          changedByName: currentUser.displayName,
+          changedByRole: currentUser.role,
+          changes: [
+            {
+              field: 'created',
+              oldValue: '',
+              newValue: permittedSelectedRoute
+                ? `Active on route ${permittedSelectedRoute.name}`
+                : localRecord.status,
+            },
+          ],
           changedAtMs: now,
         };
         setShopLogs((prev) => {
@@ -2642,6 +2726,32 @@ function KaravaliFieldApp() {
           >
             {t.shops}
           </button>
+          {!isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveTab('my_sales')}
+                className={`whitespace-nowrap shrink-0 transition-colors ${
+                  activeTab === 'my_sales'
+                    ? 'text-brand font-semibold'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                My Sales
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('my_stock')}
+                className={`whitespace-nowrap shrink-0 transition-colors ${
+                  activeTab === 'my_stock'
+                    ? 'text-brand font-semibold'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                My Stock
+              </button>
+            </>
+          )}
           {isAdmin && (
             <button
               type="button"
@@ -2986,6 +3096,23 @@ function KaravaliFieldApp() {
                               <span>{t.map}</span>
                             </button>
 
+                            {!isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const rt = salesmanRoutes.find(
+                                    (r) => r.id === shop.routeId || r.shopIds.includes(shop.id),
+                                  ) || null;
+                                  setPendingInvoiceTarget({ shop, route: rt });
+                                  setActiveTab('my_sales');
+                                }}
+                                className="min-h-[38px] px-3 rounded-lg bg-ok/15 text-ok text-xs font-semibold hover:bg-ok hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                              >
+                                <Receipt className="h-3.5 w-3.5 shrink-0" />
+                                <span>Invoice</span>
+                              </button>
+                            )}
+
                             {canEdit && (
                               <button
                                 type="button"
@@ -3130,7 +3257,33 @@ function KaravaliFieldApp() {
             onOpenSale={(visit, existingSale) =>
               setSaleModalState({ visit, existingSale })
             }
+            onNewInvoice={(shop, route) => {
+              setPendingInvoiceTarget({ shop, route });
+              setActiveTab('my_sales');
+            }}
           />
+        )}
+
+        {(activeTab === 'my_sales' || activeTab === 'my_stock') && !isAdmin && (
+          <Suspense
+            fallback={
+              <div className="mx-auto max-w-4xl p-8 text-center text-sm text-ink-muted">
+                Loading Mobile Billing &amp; Stock…
+              </div>
+            }
+          >
+            <SalesmanDistributorView
+              mode={activeTab === 'my_sales' ? 'sales' : 'stock'}
+              authMode={authMode}
+              currentUser={currentUser}
+              shops={visibleBaseShops}
+              routes={salesmanRoutes}
+              lang={lang}
+              initialInvoiceShop={pendingInvoiceTarget?.shop ?? null}
+              initialInvoiceRoute={pendingInvoiceTarget?.route ?? null}
+              onClearInitialShop={() => setPendingInvoiceTarget(null)}
+            />
+          </Suspense>
         )}
 
         {activeTab === 'routes' && isAdmin && (
@@ -3248,53 +3401,75 @@ function KaravaliFieldApp() {
       {/* Mobile Bottom Tab Bar (60px height, <=15% total sticky with 56px top bar) */}
       <nav
         aria-label="Mobile navigation"
-        className={`md:hidden fixed bottom-0 left-0 right-0 z-30 h-[60px] pb-safe bg-surface/95 backdrop-blur-md border-t border-line grid ${
-          isAdmin ? 'grid-cols-6' : 'grid-cols-4'
-        }`}
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-[60px] pb-safe bg-surface/95 backdrop-blur-md border-t border-line grid grid-cols-6"
       >
         {!isAdmin && (
           <button
             type="button"
             onClick={() => setActiveTab('today')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
               activeTab === 'today' ? 'text-brand' : 'text-ink-muted'
             }`}
           >
             <CalendarCheck className="h-5 w-5" />
-            <span>{t.todayRoute}</span>
+            <span className="truncate">{t.todayRoute}</span>
           </button>
         )}
         <button
           type="button"
           onClick={() => setActiveTab('shops')}
-          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
             activeTab === 'shops' ? 'text-brand' : 'text-ink-muted'
           }`}
         >
           <Store className="h-5 w-5" />
-          <span>{t.shops}</span>
+          <span className="truncate">{t.shops}</span>
         </button>
+        {!isAdmin && (
+          <>
+            <button
+              type="button"
+              onClick={() => setActiveTab('my_sales')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
+                activeTab === 'my_sales' ? 'text-brand' : 'text-ink-muted'
+              }`}
+            >
+              <Receipt className="h-5 w-5" />
+              <span className="truncate">Sales</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('my_stock')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
+                activeTab === 'my_stock' ? 'text-brand' : 'text-ink-muted'
+              }`}
+            >
+              <Package className="h-5 w-5" />
+              <span className="truncate">Stock</span>
+            </button>
+          </>
+        )}
         {isAdmin && (
           <button
             type="button"
             onClick={() => setActiveTab('routes')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
               activeTab === 'routes' ? 'text-brand' : 'text-ink-muted'
             }`}
           >
             <RouteIcon className="h-5 w-5" />
-            <span>{t.routes}</span>
+            <span className="truncate">{t.routes}</span>
           </button>
         )}
         <button
           type="button"
           onClick={() => setActiveTab('sheet')}
-          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
             activeTab === 'sheet' ? 'text-brand' : 'text-ink-muted'
           }`}
         >
           <FileSpreadsheet className="h-5 w-5" />
-          <span>{t.sheet}</span>
+          <span className="truncate">{t.sheet}</span>
         </button>
         {isAdmin && (
           <button
@@ -3338,6 +3513,7 @@ function KaravaliFieldApp() {
           t={t}
           role={currentUser.role}
           existingShops={visibleBaseShops}
+          permittedRoutes={isAdmin ? routes : salesmanRoutes}
           editingShop={editingShop}
           initialPhotoSrc={
             editingShop

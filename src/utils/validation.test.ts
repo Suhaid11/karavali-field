@@ -31,21 +31,44 @@ test('validateShopDraft accepts valid Bengaluru shop entry', () => {
   assert.deepEqual(validateShopDraft(validDraft), {});
 });
 
-test('validateShopDraft catches missing name, invalid phone, bad PIN, and missing GPS', () => {
-  const errors = validateShopDraft({
-    ...validDraft,
-    shopName: 'A',
-    ownerName: '',
-    phone: '12345',
-    pinCode: '5600',
-    lat: 0,
-    lng: 0,
-  });
+test('validateShopDraft accepts minimal mobile shop entry (only name, pin, and route)', () => {
+  assert.deepEqual(
+    validateShopDraft(
+      {
+        ...validDraft,
+        ownerName: '',
+        phone: '',
+        street: '',
+        area: '',
+        pinCode: '',
+        routeId: 'route_1',
+      },
+      { requireRoute: true },
+    ),
+    {},
+  );
+});
+
+test('validateShopDraft catches missing name, short owner, invalid phone, bad PIN, missing GPS, and missing route', () => {
+  const errors = validateShopDraft(
+    {
+      ...validDraft,
+      shopName: 'A',
+      ownerName: 'X',
+      phone: '12345',
+      pinCode: '5600',
+      lat: 0,
+      lng: 0,
+      routeId: '',
+    },
+    { requireRoute: true },
+  );
   assert.equal(errors.shopName, 'required_shop_name');
   assert.equal(errors.ownerName, 'required_owner_name');
   assert.equal(errors.phone, 'invalid_phone');
   assert.equal(errors.pinCode, 'invalid_pin');
   assert.equal(errors.location, 'required_location');
+  assert.equal(errors.routeId, 'required_route');
 });
 
 test('sanitizeShopDraftForSave trims and bounds floorUnit, landmark, and coords cleanly', () => {

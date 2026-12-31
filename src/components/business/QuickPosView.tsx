@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react';
-import { Printer, ShoppingCart, Trash2 } from 'lucide-react';
-import type { PaymentMode, PaymentRecord, SalesDocument, StockMovement } from '../../businessTypes';
+import { useMemo, useRef, useState } from 'react';
+import { Loader2, Printer, ShoppingCart, Trash2 } from 'lucide-react';
+import type { PaymentMode, SalesDocument } from '../../businessTypes';
 import type { BusinessDataset } from '../../data/sampleBusinessData';
 import type { BusinessStrings } from '../../i18n/businessTranslations';
+import type { BusinessRepository } from '../../repositories/businessRepository';
 import {
-  allocateNextDocumentNumber,
   calculateDocumentTotals,
   formatPaiseINR,
   getIndianFinancialYear,
@@ -12,35 +12,48 @@ import {
   makeSellerSnapshot,
   type LineInput,
 } from '../../utils/billing';
-import { checkOutboundStockAllowed, getItemAvgCostPaise, getItemStockQty } from '../../utils/inventory';
-import { buildPaymentJournal, buildSalesInvoiceJournal } from '../../utils/accounting';
+import { getItemStockQty } from '../../utils/inventory';
+import { getMainWarehouse } from '../../utils/distributorOps';
 import { makeBizId } from '../../utils/businessStore';
 import { getIndiaDateString } from '../../utils/routes';
 import { InvoicePrintModal } from './InvoicePrintModal';
 
 interface QuickPosViewProps {
   dataset: BusinessDataset;
+  repo: BusinessRepository;
   actorUid: string;
   actorName: string;
+  postingDisabled?: boolean;
   bt: BusinessStrings;
-  onUpdateDataset: (next: BusinessDataset) => void;
+  onRefreshDataset: () => Promise<void>;
 }
 
 export function QuickPosView({
   dataset,
+  repo,
   actorUid,
   actorName,
+  postingDisabled = false,
   bt,
-  onUpdateDataset,
+  onRefreshDataset,
 }: QuickPosViewProps) {
   const [query, setQuery] = useState('');
   const [cart, setCart] = useState<LineInput[]>([]);
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('upi');
   const [errorMsg, setErrorMsg] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<SalesDocument | null>(null);
+  const submitLockRef = useRef(false);
+  const posIdemKeyRef = useRef<string>('');
 
-  const defaultWh = dataset.warehouses.find((w) => w.isDefault) ?? dataset.warehouses[0];
-  const walkInParty = dataset.parties.find((p) => p.type !== 'supplier') ?? dataset.parties[0];
+  const defaultWh = getMainWarehouse(dataset.warehouses);
+  const walkInParty = dataset.parties.find((p) => p.type !== 'supplier' && p.active) ?? dataset.parties[0];
+
+  const itemFallbackCosts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const it of dataset.items) map[it.id] = it.purchaseCostPaise;
+    return map;
+  }, [dataset.items]);
 
   const matchingItems = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -56,6 +69,7 @@ export function QuickPosView({
 
   const addToCart = (itemId: string) => {
     setErrorMsg('');
+    posIdemKeyRef.current = '';
     const item = dataset.items.find((i) => i.id === itemId);
     if (!item) return;
     setCart((prev) => {
@@ -74,6 +88,7 @@ export function QuickPosView({
           unit: item.unit,
           qty: 1,
           unitPricePaise: item.sellingPricePaise,
+          discountPct: item.defaultDiscountPct ?? 0,
           gstClassification: item.gstClassification,
           gstRatePct: item.gstRatePct,
           trackStock: item.trackStock,
@@ -92,43 +107,49 @@ export function QuickPosView({
     [cart, dataset.settings.roundOffEnabled],
   );
 
-  const handleCheckout = () => {
+  const handleCheckout = async () => {
+    if (submitLockRef.current) return;
     setErrorMsg('');
-    if (cart.length === 0 || !walkInParty || !defaultWh) return;
+    if (postingDisabled) {
+      setErrorMsg('Counter POS posting is blocked in Emulator mode until Java 21+ verification completes.');
+      return;
+    }
+    if (cart.length === 0) return;
+    if (!walkInParty) {
+      setErrorMsg('Add at least one customer party before completing a POS sale.');
+      return;
+    }
+    if (!defaultWh) {
+      setErrorMsg('No active warehouse found.');
+      return;
+    }
 
-    for (const l of totals.lines) {
-      const item = dataset.items.find((i) => i.id === l.itemId);
-      if (item && item.trackStock) {
-        const chk = checkOutboundStockAllowed(
-          dataset.stockMovements,
-          item,
-          defaultWh.id,
-          l.qty,
-          dataset.settings.allowNegativeStock,
-        );
-        if (!chk.allowed) {
-          setErrorMsg(`${bt.negativeStockBlocked} (${item.name}: ${chk.availableQty} left)`);
-          return;
-        }
-      }
+    const cbAcc =
+      dataset.cashBankAccounts.find((a) =>
+        paymentMode === 'cash' ? a.kind === 'cash' : a.kind === 'upi' || a.kind === 'bank',
+      ) ?? dataset.cashBankAccounts[0];
+    if (!cbAcc) {
+      setErrorMsg('No Cash/UPI/Bank account configured.');
+      return;
     }
 
     const nowMs = Date.now();
     const today = getIndiaDateString(nowMs);
-    const fy = getIndianFinancialYear(today);
-    let sequences = dataset.sequences;
-    const invSeq = allocateNextDocumentNumber(sequences, 'invoice', dataset.settings.invoicePrefix, fy);
-    sequences = invSeq.updatedSequences;
-    const invId = makeBizId('pos_inv');
+    const fy = getIndianFinancialYear(today, dataset.settings.fyStartMonth);
+    if (!posIdemKeyRef.current) {
+      posIdemKeyRef.current = makeBizId('idem_pos');
+    }
+    const baseKey = posIdemKeyRef.current;
+    const invId = `pos_${baseKey}`;
 
-    const invoice: SalesDocument = {
+    const invoiceDraft: SalesDocument = {
       id: invId,
       docType: 'invoice',
-      docNumber: invSeq.nextNumber,
+      docNumber: '',
       financialYear: fy,
       docDate: today,
       dueDate: today,
-      status: 'posted',
+      status: 'draft',
       partyId: walkInParty.id,
       partySnapshot: makePartySnapshot(walkInParty),
       sellerSnapshot: makeSellerSnapshot(dataset.settings),
@@ -138,104 +159,68 @@ export function QuickPosView({
       priceMode: 'inclusive',
       warehouseId: defaultWh.id,
       ...totals,
-      paidPaise: totals.grandTotalPaise,
-      balancePaise: 0,
+      paidPaise: 0,
+      balancePaise: totals.grandTotalPaise,
       notes: 'Counter POS quick sale',
       isPosSale: true,
       createdByUid: actorUid,
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
-      postedAtMs: nowMs,
     };
 
-    const nextMoves: StockMovement[] = [...dataset.stockMovements];
-    let cogsPaise = 0;
-    invoice.lines.forEach((l, idx) => {
-      const item = dataset.items.find((i) => i.id === l.itemId);
-      if (item && item.trackStock) {
-        const avgCost = getItemAvgCostPaise(dataset.stockMovements, item.id, defaultWh.id, item.purchaseCostPaise);
-        const lineCogs = Math.round(l.qty * avgCost);
-        cogsPaise += lineCogs;
-        nextMoves.push({
-          id: makeBizId(`sm_pos_${idx}`),
-          itemId: item.id,
-          itemName: item.name,
-          sku: item.sku,
-          warehouseId: defaultWh.id,
-          warehouseName: defaultWh.name,
-          movementType: 'sale_invoice',
-          movementDate: today,
-          qtyDelta: -l.qty,
-          unitCostPaise: avgCost,
-          valueDeltaPaise: -lineCogs,
-          refDocType: 'sales_invoice',
-          refDocId: invId,
-          refDocNumber: invoice.docNumber,
-          reason: 'Counter POS sale',
-          createdByUid: actorUid,
-          createdAtMs: nowMs + idx,
-        });
-      }
-    });
+    submitLockRef.current = true;
+    setSubmitting(true);
+    try {
+      const invRes = await repo.postSalesInvoice({
+        invoiceDraft,
+        settings: dataset.settings,
+        warehouse: defaultWh,
+        itemFallbackCosts,
+        idempotencyKey: `${baseKey}_inv`,
+        actorUid,
+        actorName,
+      });
 
-    const paySeq = allocateNextDocumentNumber(sequences, 'payment_in', 'RC', fy);
-    sequences = paySeq.updatedSequences;
-    const cbAcc = dataset.cashBankAccounts.find((a) =>
-      paymentMode === 'cash' ? a.kind === 'cash' : a.kind === 'upi' || a.kind === 'bank',
-    ) ?? dataset.cashBankAccounts[0];
-    const payRec: PaymentRecord = {
-      id: makeBizId('pay_pos'),
-      direction: 'in',
-      paymentNumber: paySeq.nextNumber,
-      financialYear: fy,
-      paymentDate: today,
-      partyId: walkInParty.id,
-      partyName: walkInParty.name,
-      mode: paymentMode,
-      accountId: cbAcc.id,
-      accountName: cbAcc.name,
-      reference: `POS-${invoice.docNumber}`,
-      amountPaise: invoice.grandTotalPaise,
-      allocatedPaise: invoice.grandTotalPaise,
-      unallocatedAdvancePaise: 0,
-      allocations: [{ docId: invId, docNumber: invoice.docNumber, docKind: 'sales_invoice', amountPaise: invoice.grandTotalPaise }],
-      idempotencyKey: `pos_${invId}`,
-      notes: 'Instant POS receipt',
-      status: 'posted',
-      createdByUid: actorUid,
-      createdAtMs: nowMs,
-    };
+      await repo.postPayment({
+        id: `pay_${baseKey}`,
+        direction: 'in',
+        paymentDate: today,
+        party: walkInParty,
+        mode: paymentMode,
+        account: cbAcc,
+        reference: `POS-${invRes.docNumber}`,
+        amountPaise: totals.grandTotalPaise,
+        allocations: [
+          {
+            docId: invRes.docId,
+            docKind: 'sales_invoice',
+            amountPaise: totals.grandTotalPaise,
+          },
+        ],
+        notes: 'Instant POS receipt',
+        idempotencyKey: `${baseKey}_pay`,
+        actorUid,
+        actorName,
+      });
 
-    const je1Seq = allocateNextDocumentNumber(sequences, 'journal', 'JE', fy);
-    sequences = je1Seq.updatedSequences;
-    const je1 = buildSalesInvoiceJournal(invoice, cogsPaise, je1Seq.nextNumber, actorUid, nowMs);
-    const je2Seq = allocateNextDocumentNumber(sequences, 'journal', 'JE', fy);
-    sequences = je2Seq.updatedSequences;
-    const je2 = buildPaymentJournal(payRec, je2Seq.nextNumber, actorUid, nowMs + 1);
-
-    onUpdateDataset({
-      ...dataset,
-      salesDocs: [invoice, ...dataset.salesDocs],
-      payments: [payRec, ...dataset.payments],
-      stockMovements: nextMoves,
-      journals: [...dataset.journals, je1, je2],
-      sequences,
-      auditLogs: [
-        {
-          id: makeBizId('bal'),
-          entityType: 'pos_sale',
-          entityId: invId,
-          action: 'post',
-          summary: `POS sale ${invoice.docNumber} (${formatPaiseINR(invoice.grandTotalPaise)}, ${paymentMode.toUpperCase()})`,
-          actorUid,
-          actorName,
-          createdAtMs: nowMs,
-        },
-        ...dataset.auditLogs,
-      ],
-    });
-    setLastReceipt(invoice);
-    setCart([]);
+      await onRefreshDataset();
+      const refreshed = await repo.loadFullDataset();
+      const savedInv = refreshed.salesDocs.find((d) => d.id === invRes.docId) ?? {
+        ...invoiceDraft,
+        docNumber: invRes.docNumber,
+        status: 'posted' as const,
+        paidPaise: totals.grandTotalPaise,
+        balancePaise: 0,
+      };
+      setLastReceipt(savedInv);
+      setCart([]);
+      posIdemKeyRef.current = '';
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to complete counter sale.');
+    } finally {
+      submitLockRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -271,32 +256,38 @@ export function QuickPosView({
             className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink"
           />
 
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-            {matchingItems.map((item) => {
-              const qtyLeft = item.trackStock
-                ? getItemStockQty(dataset.stockMovements, item.id, defaultWh?.id)
-                : null;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => addToCart(item.id)}
-                  className="rounded-xl border border-line bg-surface p-3 text-left hover:border-brand transition-colors"
-                >
-                  <p className="text-xs font-semibold text-ink line-clamp-2">{item.name}</p>
-                  <p className="mt-1 text-[11px] text-ink-muted">{item.sku} · GST {item.gstRatePct}%</p>
-                  <div className="mt-2 flex items-center justify-between tabular-nums">
-                    <span className="text-sm font-bold text-brand">{formatPaiseINR(item.sellingPricePaise)}</span>
-                    {qtyLeft !== null && (
-                      <span className={`text-[11px] ${qtyLeft <= item.minStock ? 'text-warn font-medium' : 'text-ink-muted'}`}>
-                        {qtyLeft} {item.unit}
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+          {matchingItems.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-line bg-surface p-8 text-center text-xs text-ink-muted">
+              No active items found. Add items in Inventory or import them via Excel/CSV.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+              {matchingItems.map((item) => {
+                const qtyLeft = item.trackStock
+                  ? getItemStockQty(dataset.stockMovements, item.id, defaultWh?.id)
+                  : null;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => addToCart(item.id)}
+                    className="rounded-xl border border-line bg-surface p-3 text-left hover:border-brand transition-colors"
+                  >
+                    <p className="text-xs font-semibold text-ink line-clamp-2">{item.name}</p>
+                    <p className="mt-1 text-[11px] text-ink-muted">{item.sku} · GST {item.gstRatePct}%</p>
+                    <div className="mt-2 flex items-center justify-between tabular-nums">
+                      <span className="text-sm font-bold text-brand">{formatPaiseINR(item.sellingPricePaise)}</span>
+                      {qtyLeft !== null && (
+                        <span className={`text-[11px] ${qtyLeft <= item.minStock ? 'text-warn font-medium' : 'text-ink-muted'}`}>
+                          {qtyLeft} {item.unit}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Cart */}
@@ -397,10 +388,11 @@ export function QuickPosView({
 
             <button
               type="button"
-              disabled={cart.length === 0}
+              disabled={cart.length === 0 || submitting || postingDisabled}
               onClick={handleCheckout}
-              className="w-full rounded-lg bg-brand py-2.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-40"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-brand py-2.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-40"
             >
+              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {bt.completeCounterSale}
             </button>
 

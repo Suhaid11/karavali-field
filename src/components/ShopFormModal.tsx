@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { Shop, ShopDraft, UserRole } from '../types';
+import type { RoutePlan, Shop, ShopDraft, UserRole } from '../types';
 import type { Translations } from '../i18n/translations';
 import {
   buildNavigationLink,
@@ -39,6 +39,7 @@ interface ShopFormModalProps {
   t: Translations;
   role: UserRole;
   existingShops: Shop[];
+  permittedRoutes?: RoutePlan[];
   editingShop: Shop | null;
   initialPhotoSrc?: string;
   onClose: () => void;
@@ -55,6 +56,7 @@ export function ShopFormModal({
   t,
   role,
   existingShops,
+  permittedRoutes = [],
   editingShop,
   initialPhotoSrc,
   onClose,
@@ -88,6 +90,11 @@ export function ShopFormModal({
           addressStatus: editingShop.addressStatus,
           photoUrl: editingShop.photoUrl,
           remarks: editingShop.remarks || '',
+          routeId: editingShop.routeId || permittedRoutes[0]?.id || '',
+          displayAddress: editingShop.displayAddress,
+          state: editingShop.state,
+          placeCategory: editingShop.placeCategory,
+          mapFeatureId: editingShop.mapFeatureId,
         }
       : {
           clientId: generateClientId('shop'),
@@ -106,6 +113,7 @@ export function ShopFormModal({
           addressStatus: 'manual',
           photoUrl: '',
           remarks: '',
+          routeId: permittedRoutes[0]?.id || '',
         },
   );
 
@@ -359,6 +367,7 @@ export function ShopFormModal({
     const cleaned = sanitizeShopDraftForSave(draft);
     const validationErrors = validateShopDraft(
       hasLocation ? cleaned : { ...cleaned, lat: 0, lng: 0 },
+      { requireRoute: !editingShop && permittedRoutes.length > 0 },
     );
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
@@ -579,16 +588,46 @@ export function ShopFormModal({
               {errors.shopName && <p className="mt-1 text-xs text-danger">{t.errShopName}</p>}
             </div>
 
+            {/* Permitted Route Selection (required when routes exist) */}
+            <div>
+              <label htmlFor="shop-route" className="block text-sm font-semibold text-ink mb-1.5">
+                {t.routes} {permittedRoutes.length > 0 && !editingShop ? '*' : '(Optional)'}
+              </label>
+              {permittedRoutes.length > 0 ? (
+                <select
+                  id="shop-route"
+                  value={draft.routeId || ''}
+                  onChange={(e) => {
+                    setDraft((prev) => ({ ...prev, routeId: e.target.value }));
+                    setErrors((prev) => ({ ...prev, routeId: undefined }));
+                  }}
+                  className="h-12 w-full rounded-xl border border-line bg-surface px-3.5 text-base text-ink focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand"
+                >
+                  <option value="">-- Select route --</option>
+                  {permittedRoutes.map((rt) => (
+                    <option key={rt.id} value={rt.id}>
+                      {rt.name} ({rt.salesmanName})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="rounded-xl border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-xs text-warn">
+                  No route assigned yet. Shop will be saved to the directory; assign it to a route to enable daily visits.
+                </div>
+              )}
+              {errors.routeId && (
+                <p className="mt-1 text-xs text-danger">Please select a permitted route for this shop.</p>
+              )}
+            </div>
+
             <div className="grid sm:grid-cols-2 gap-4">
               <div>
                 <label htmlFor="owner-name" className="block text-sm font-semibold text-ink mb-1.5">
-                  {t.ownerName} *
+                  {t.ownerName} <span className="text-xs font-normal text-ink-muted">(Optional)</span>
                 </label>
                 <input
                   id="owner-name"
                   type="text"
-                  required
-                  minLength={2}
                   value={draft.ownerName}
                   onChange={(e) => {
                     setDraft((prev) => ({ ...prev, ownerName: e.target.value }));
@@ -603,14 +642,12 @@ export function ShopFormModal({
 
               <div>
                 <label htmlFor="shop-phone" className="block text-sm font-semibold text-ink mb-1.5">
-                  {t.phone} *
+                  {t.phone} <span className="text-xs font-normal text-ink-muted">(Optional)</span>
                 </label>
                 <input
                   id="shop-phone"
                   type="tel"
                   inputMode="tel"
-                  required
-                  minLength={10}
                   value={draft.phone}
                   onChange={(e) => {
                     setDraft((prev) => ({ ...prev, phone: e.target.value }));
@@ -889,7 +926,7 @@ export function ShopFormModal({
               <span>
                 {saving
                   ? t.savingShop
-                  : role === 'salesman' && !editingShop
+                  : role === 'salesman' && !editingShop && !draft.routeId
                     ? t.submitForApproval
                     : t.saveShop}
               </span>

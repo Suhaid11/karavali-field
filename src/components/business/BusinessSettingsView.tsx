@@ -6,15 +6,23 @@ import { getIndianFinancialYear, isValidGstinFormat, resolveStateName } from '..
 import { getIndiaDateString } from '../../utils/routes';
 import type { BusinessEnvInfo } from '../../utils/businessEnv';
 import { runBusinessMigrationDryRun, type MigrationDryRunReport } from '../../utils/businessMigration';
+import { countSyntheticRecords } from '../../utils/sampleDataCleanup';
 
 interface BusinessSettingsViewProps {
   dataset: BusinessDataset;
   envInfo: BusinessEnvInfo | null;
   bt: BusinessStrings;
   onUpdateDataset: (next: BusinessDataset) => void;
+  onSafeCleanup?: () => Promise<void>;
 }
 
-export function BusinessSettingsView({ dataset, envInfo, bt, onUpdateDataset }: BusinessSettingsViewProps) {
+export function BusinessSettingsView({
+  dataset,
+  envInfo,
+  bt,
+  onUpdateDataset,
+  onSafeCleanup,
+}: BusinessSettingsViewProps) {
   const [form, setForm] = useState<BusinessSettings>(dataset.settings);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -118,6 +126,22 @@ export function BusinessSettingsView({ dataset, envInfo, bt, onUpdateDataset }: 
               value={form.upiId}
               onChange={(e) => setForm({ ...form, upiId: e.target.value })}
               className="mt-1 w-full rounded-lg border border-line px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-medium text-ink-muted">Salesman Max Discount Limit (%)</label>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              value={form.maxSalesmanDiscountPct ?? 10}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  maxSalesmanDiscountPct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                })
+              }
+              className="mt-1 w-full rounded-lg border border-line px-3 py-2 tabular-nums"
             />
           </div>
         </div>
@@ -259,6 +283,30 @@ export function BusinessSettingsView({ dataset, envInfo, bt, onUpdateDataset }: 
           </div>
         )}
       </div>
+      {envInfo?.mode === 'preview' && onSafeCleanup && (
+        <div className="rounded-xl border border-line bg-surface p-5 space-y-2.5 text-xs">
+          <h3 className="text-sm font-bold text-ink">Safe Sample Data Cleanup (Local Preview)</h3>
+          <p className="text-ink-muted">
+            Detected synthetic sample records in local business dataset:{' '}
+            <strong className="text-ink">
+              {
+                countSyntheticRecords(
+                  { shops: [], routes: [], visits: [], sales: [], shopLogs: [], saleLogs: [] },
+                  dataset,
+                ).businessSynthetic
+              }
+            </strong>
+            . Running cleanup exports a recovery snapshot and cleanup manifest JSON first, removes only verified synthetic IDs, and preserves all user-created records.
+          </p>
+          <button
+            type="button"
+            onClick={onSafeCleanup}
+            className="rounded-lg border border-line bg-surface px-3 py-2 text-xs font-semibold text-ink hover:bg-surface-muted"
+          >
+            Export Snapshot & Clean Synthetic Records
+          </button>
+        </div>
+      )}
     </div>
   );
 }

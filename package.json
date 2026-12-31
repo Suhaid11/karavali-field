@@ -12,8 +12,11 @@
     "lint": "tsc --noEmit",
     "test:unit": "tsx --test src/utils/*.test.ts",
     "rules:lint": "eslint firestore.rules",
-    "test:rules": "firebase emulators:exec --only firestore \"node --test firestore.rules.test.mjs\"",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-karavali-feild \"node --test firestore.rules.test.mjs\"",
+    "test:auth-emulator": "node scripts/run-emulator-suite.mjs --auth-only",
     "test:emulator:business": "firebase emulators:exec --only firestore --project demo-karavali-feild \"EMO_PROJECT_ID=demo-karavali-feild npx tsx --test tests/emulator/firestore.business.integration.test.mjs\"",
+    "test:emulator": "node scripts/run-emulator-suite.mjs",
+    "test:e2e": "tsx --test tests/e2e/browser.e2e.test.mjs",
     "drill:emulator:backup": "firebase emulators:exec --only firestore --project demo-karavali-feild \"EMO_PROJECT_ID=demo-karavali-feild npx tsx scripts/backup-restore-drill.mjs\""
   },
   "dependencies": {
@@ -26,6 +29,7 @@
     "eslint": "^10.17.0",
     "express": "^4.21.2",
     "firebase": "^13.5.1",
+    "firebase-admin": "^14.7.0",
     "lucide-react": "^0.546.0",
     "maplibre-gl": "^6.23.1",
     "react": "^19.0.1",
@@ -41,7 +45,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "playwright-core": "^1.66.1",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"

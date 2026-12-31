@@ -27,18 +27,36 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerified() && (
-        request.auth.token.email == 'mohdsuhaid5786@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      let uDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      return isVerified() &&
+        ('role' in request.auth.token) &&
+        request.auth.token.role == 'admin' &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        uDoc != null &&
+        uDoc.data.role == 'admin' &&
+        uDoc.data.active == true;
+    }
+
+    function isActiveSalesman() {
+      let uDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      return isVerified() &&
+        uDoc != null &&
+        uDoc.data.active == true &&
+        uDoc.data.role == 'salesman' &&
+        !exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        (!('role' in request.auth.token) || request.auth.token.role == 'salesman');
     }
 
     function isActiveUser() {
-      return isVerified() && (
-        isAdmin() ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true)
-      );
+      let uDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      let hasAdm = exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+      return isVerified() &&
+        uDoc != null &&
+        uDoc.data.active == true &&
+        (
+          (uDoc.data.role == 'admin' && hasAdm && ('role' in request.auth.token) && request.auth.token.role == 'admin') ||
+          (uDoc.data.role == 'salesman' && !hasAdm && (!('role' in request.auth.token) || request.auth.token.role == 'salesman'))
+        );
     }
 
     function isOwner(userId) {
@@ -88,6 +106,17 @@ service cloud.firestore {
         isAssignedToShopDoc(get(/databases/$(database)/documents/shops/$(shopId)).data, uid);
     }
 
+    function isValidVisitTarget(routeId, shopId, shopLat, shopLng) {
+      let rDoc = get(/databases/$(database)/documents/routes/$(routeId));
+      let sDoc = get(/databases/$(database)/documents/shops/$(shopId));
+      return rDoc != null &&
+        rDoc.data.salesmanUid == request.auth.uid &&
+        shopId in rDoc.data.shopIds &&
+        sDoc != null &&
+        shopLat == sDoc.data.lat &&
+        shopLng == sDoc.data.lng;
+    }
+
     function isValidAdminRecord(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'grantedAt']) &&
         data.keys().hasOnly(['uid', 'email', 'grantedAt']) &&
@@ -125,17 +154,23 @@ service cloud.firestore {
           'lat', 'lng', 'gpsAccuracyM', 'addressStatus', 'photoUrl',
           'remarks', 'status', 'createdByUid', 'createdByName', 'createdByRole',
           'approvedByUid', 'rejectionReason', 'assignedSalesmanUids',
+          'routeId', 'displayAddress', 'state', 'placeCategory', 'mapFeatureId',
           'createdAt', 'updatedAt'
         ]) &&
         (!('remarks' in data) || isOptionalBoundedString(data.remarks, 500)) &&
+        (!('routeId' in data) || isValidId(data.routeId)) &&
+        (!('displayAddress' in data) || isOptionalBoundedString(data.displayAddress, 260)) &&
+        (!('state' in data) || isOptionalBoundedString(data.state, 80)) &&
+        (!('placeCategory' in data) || isOptionalBoundedString(data.placeCategory, 80)) &&
+        (!('mapFeatureId' in data) || isOptionalBoundedString(data.mapFeatureId, 120)) &&
         (!('assignedSalesmanUids' in data) ||
           (data.assignedSalesmanUids is list && data.assignedSalesmanUids.size() <= 50)) &&
         isValidId(data.id) &&
         data.id == shopId &&
         data.clientId is string && data.clientId.size() >= 6 && data.clientId.size() <= 80 && data.clientId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.shopName is string && data.shopName.size() >= 2 && data.shopName.size() <= 120 &&
-        data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 100 &&
-        data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 15 && data.phone.matches('^[0-9+\\-\\s]{10,15}$') &&
+        isOptionalBoundedString(data.ownerName, 100) &&
+        (data.phone == '' || (data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 15 && data.phone.matches('^[0-9+\\-\\s]{10,15}$'))) &&
         isOptionalBoundedString(data.floorUnit, 80) &&
         isOptionalBoundedString(data.street, 160) &&
         isOptionalBoundedString(data.area, 120) &&
@@ -199,44 +234,8 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidVisit(data, visitId) {
-      return data.keys().hasAll([
-          'id', 'routeId', 'routeName', 'routeDate', 'shopId', 'shopName',
-          'shopOwnerName', 'shopArea', 'shopLat', 'shopLng', 'sequenceNumber',
-          'salesmanUid', 'salesmanName', 'status',
-          'checkInAt', 'checkInLat', 'checkInLng', 'checkInAccuracyM', 'checkInDistanceM',
-          'checkOutAt', 'checkOutLat', 'checkOutLng', 'checkOutAccuracyM', 'checkOutDistanceM',
-          'flagged', 'flagReasons', 'flagReasonText', 'skipReason', 'noSaleReason', 'remark',
-          'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'routeId', 'routeName', 'routeDate', 'shopId', 'shopName',
-          'shopOwnerName', 'shopArea', 'shopLat', 'shopLng', 'sequenceNumber',
-          'salesmanUid', 'salesmanName', 'status',
-          'checkInAt', 'checkInLat', 'checkInLng', 'checkInAccuracyM', 'checkInDistanceM',
-          'checkOutAt', 'checkOutLat', 'checkOutLng', 'checkOutAccuracyM', 'checkOutDistanceM',
-          'flagged', 'flagReasons', 'flagReasonText', 'skipReason', 'noSaleReason', 'remark',
-          'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) &&
-        data.id == visitId &&
-        isValidId(data.routeId) &&
-        data.routeName is string && data.routeName.size() >= 1 && data.routeName.size() <= 100 &&
-        isValidDateStr(data.routeDate) &&
-        isValidId(data.shopId) &&
-        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120 &&
-        data.shopOwnerName is string && data.shopOwnerName.size() >= 1 && data.shopOwnerName.size() <= 100 &&
-        isOptionalBoundedString(data.shopArea, 120) &&
-        data.shopLat is number && data.shopLat >= -90 && data.shopLat <= 90 &&
-        data.shopLng is number && data.shopLng >= -180 && data.shopLng <= 180 &&
-        data.sequenceNumber is number && data.sequenceNumber >= 1 && data.sequenceNumber <= 100 &&
-        isValidId(data.salesmanUid) &&
-        data.salesmanName is string && data.salesmanName.size() >= 1 && data.salesmanName.size() <= 100 &&
-        data.status in ['open', 'visited', 'no_sale', 'skipped'] &&
-        isNullableLat(data.checkInLat) &&
-        isNullableLng(data.checkInLng) &&
-        isNullableNonNegNumber(data.checkInAccuracyM, 50000) &&
-        isNullableNonNegNumber(data.checkInDistanceM, 20000000) &&
+    function isValidVisitMutableFields(data) {
+      return data.status in ['open', 'visited', 'no_sale', 'skipped'] &&
         isNullableLat(data.checkOutLat) &&
         isNullableLng(data.checkOutLng) &&
         isNullableNonNegNumber(data.checkOutAccuracyM, 50000) &&
@@ -253,8 +252,78 @@ service cloud.firestore {
         (data.status != 'open' || (data.checkInAt is timestamp && data.checkOutAt == null)) &&
         (data.status != 'visited' || (data.checkInAt is timestamp && data.checkOutAt is timestamp)) &&
         (data.status != 'no_sale' || (data.checkInAt is timestamp && data.checkOutAt is timestamp && data.noSaleReason.size() >= 2)) &&
-        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidVisit(data, visitId) {
+      return data.keys().size() == 32 &&
+        data.keys().hasOnly([
+          'id', 'routeId', 'routeName', 'routeDate', 'shopId', 'shopName',
+          'shopOwnerName', 'shopArea', 'shopLat', 'shopLng', 'sequenceNumber',
+          'salesmanUid', 'salesmanName', 'status',
+          'checkInAt', 'checkInLat', 'checkInLng', 'checkInAccuracyM', 'checkInDistanceM',
+          'checkOutAt', 'checkOutLat', 'checkOutLng', 'checkOutAccuracyM', 'checkOutDistanceM',
+          'flagged', 'flagReasons', 'flagReasonText', 'skipReason', 'noSaleReason', 'remark',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == visitId &&
+        isValidId(data.routeId) &&
+        data.routeName is string && data.routeName.size() >= 1 && data.routeName.size() <= 100 &&
+        isValidDateStr(data.routeDate) &&
+        isValidId(data.shopId) &&
+        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120 &&
+        isOptionalBoundedString(data.shopOwnerName, 100) &&
+        isOptionalBoundedString(data.shopArea, 120) &&
+        data.shopLat is number && data.shopLat >= -90 && data.shopLat <= 90 &&
+        data.shopLng is number && data.shopLng >= -180 && data.shopLng <= 180 &&
+        data.sequenceNumber is number && data.sequenceNumber >= 1 && data.sequenceNumber <= 100 &&
+        isValidId(data.salesmanUid) &&
+        data.salesmanName is string && data.salesmanName.size() >= 1 && data.salesmanName.size() <= 100 &&
+        isNullableLat(data.checkInLat) &&
+        isNullableLng(data.checkInLng) &&
+        isNullableNonNegNumber(data.checkInAccuracyM, 50000) &&
+        isNullableNonNegNumber(data.checkInDistanceM, 20000000) &&
+        data.createdAt is timestamp &&
+        isValidVisitMutableFields(data);
+    }
+
+    function isValidVisitUpdate(d, prev) {
+      return d.id == prev.id &&
+        d.routeId == prev.routeId &&
+        d.routeName == prev.routeName &&
+        d.routeDate == prev.routeDate &&
+        d.shopId == prev.shopId &&
+        d.shopName == prev.shopName &&
+        d.shopOwnerName == prev.shopOwnerName &&
+        d.shopArea == prev.shopArea &&
+        d.shopLat == prev.shopLat &&
+        d.shopLng == prev.shopLng &&
+        d.sequenceNumber == prev.sequenceNumber &&
+        d.salesmanUid == prev.salesmanUid &&
+        d.salesmanName == prev.salesmanName &&
+        d.createdAt == prev.createdAt &&
+        d.updatedAt == request.time;
+    }
+
+    function isValidSalesmanCheckout(d, prev) {
+      return prev.salesmanUid == request.auth.uid &&
+        prev.status == 'open' &&
+        d.status in ['visited', 'no_sale'] &&
+        d.checkInAt == prev.checkInAt &&
+        d.checkInLat == prev.checkInLat &&
+        d.checkInLng == prev.checkInLng &&
+        d.checkInAccuracyM == prev.checkInAccuracyM &&
+        d.checkInDistanceM == prev.checkInDistanceM &&
+        d.checkOutAt == request.time &&
+        (!prev.flagged || d.flagged == true) &&
+        d.flagReasons.hasAll(prev.flagReasons) &&
+        !existsAfter(/databases/$(database)/documents/activeVisits/$(request.auth.uid)) &&
+        d.diff(prev).affectedKeys().hasOnly([
+          'status', 'checkOutAt', 'checkOutLat', 'checkOutLng',
+          'checkOutAccuracyM', 'checkOutDistanceM',
+          'flagged', 'flagReasons', 'flagReasonText', 'noSaleReason', 'remark', 'updatedAt'
+        ]);
     }
 
     function isValidActiveVisit(data, userId) {
@@ -386,10 +455,17 @@ service cloud.firestore {
           (isAdmin() && incoming().createdByRole == 'admin' && incoming().status == 'approved') ||
           (!isAdmin() &&
             incoming().createdByRole == 'salesman' &&
-            incoming().status == 'pending_approval' &&
-            incoming().approvedByUid == '' &&
-            incoming().rejectionReason == '' &&
-            (!('assignedSalesmanUids' in incoming()) || incoming().assignedSalesmanUids.size() == 0))
+            incoming().rejectionReason == '' && (
+              (incoming().status == 'pending_approval' &&
+                incoming().approvedByUid == '' &&
+                (!('assignedSalesmanUids' in incoming()) || incoming().assignedSalesmanUids.size() == 0)) ||
+              (incoming().status == 'approved' &&
+                ('routeId' in incoming()) &&
+                exists(/databases/$(database)/documents/routes/$(incoming().routeId)) &&
+                get(/databases/$(database)/documents/routes/$(incoming().routeId)).data.salesmanUid == request.auth.uid &&
+                ('assignedSalesmanUids' in incoming()) &&
+                incoming().assignedSalesmanUids == [request.auth.uid])
+            ))
         );
       allow update: if isActiveUser() && isValidId(shopId) && isValidShop(incoming(), shopId) &&
         incoming().id == existing().id &&
@@ -401,12 +477,14 @@ service cloud.firestore {
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'shopName', 'ownerName', 'phone', 'floorUnit', 'street', 'area', 'landmark', 'town', 'pinCode',
             'lat', 'lng', 'gpsAccuracyM', 'addressStatus', 'photoUrl', 'remarks',
+            'routeId', 'displayAddress', 'state', 'placeCategory', 'mapFeatureId',
             'status', 'approvedByUid', 'rejectionReason', 'assignedSalesmanUids', 'updatedAt'
           ])) ||
           (existing().createdByUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'shopName', 'ownerName', 'phone', 'floorUnit', 'street', 'area', 'landmark', 'town', 'pinCode',
-              'lat', 'lng', 'gpsAccuracyM', 'addressStatus', 'photoUrl', 'remarks', 'updatedAt'
+              'lat', 'lng', 'gpsAccuracyM', 'addressStatus', 'photoUrl', 'remarks',
+              'displayAddress', 'state', 'placeCategory', 'mapFeatureId', 'updatedAt'
             ]))
         );
       allow delete: if isValidId(shopId) && isActiveUser() && (
@@ -472,11 +550,17 @@ service cloud.firestore {
         incoming().createdByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(routeId) && isAdmin() && isValidRoute(incoming(), routeId) &&
+      allow update: if isValidId(routeId) && isActiveUser() && isValidRoute(incoming(), routeId) &&
         incoming().id == existing().id &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (existing().salesmanUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['shopIds', 'updatedAt']) &&
+            incoming().shopIds.hasAll(existing().shopIds) &&
+            incoming().shopIds.size() == existing().shopIds.size() + 1)
+        );
       allow delete: if isValidId(routeId) && isAdmin();
     }
 
@@ -492,12 +576,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         isTodayIst(incoming().routeDate, request.time) &&
-        exists(/databases/$(database)/documents/routes/$(incoming().routeId)) &&
-        get(/databases/$(database)/documents/routes/$(incoming().routeId)).data.salesmanUid == request.auth.uid &&
-        incoming().shopId in get(/databases/$(database)/documents/routes/$(incoming().routeId)).data.shopIds &&
-        exists(/databases/$(database)/documents/shops/$(incoming().shopId)) &&
-        incoming().shopLat == get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.lat &&
-        incoming().shopLng == get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.lng && (
+        isValidVisitTarget(incoming().routeId, incoming().shopId, incoming().shopLat, incoming().shopLng) && (
           (incoming().status == 'open' &&
             incoming().checkInAt == request.time &&
             incoming().checkOutAt == null &&
@@ -506,40 +585,12 @@ service cloud.firestore {
             incoming().checkInAt == null &&
             incoming().checkOutAt == null)
         );
-      allow update: if isValidId(visitId) && isActiveUser() && isValidVisit(incoming(), visitId) &&
-        incoming().id == existing().id &&
-        incoming().routeId == existing().routeId &&
-        incoming().routeName == existing().routeName &&
-        incoming().routeDate == existing().routeDate &&
-        incoming().shopId == existing().shopId &&
-        incoming().shopName == existing().shopName &&
-        incoming().shopOwnerName == existing().shopOwnerName &&
-        incoming().shopArea == existing().shopArea &&
-        incoming().shopLat == existing().shopLat &&
-        incoming().shopLng == existing().shopLng &&
-        incoming().sequenceNumber == existing().sequenceNumber &&
-        incoming().salesmanUid == existing().salesmanUid &&
-        incoming().salesmanName == existing().salesmanName &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          (isAdmin()) ||
-          (existing().salesmanUid == request.auth.uid &&
-            existing().status == 'open' &&
-            incoming().status in ['visited', 'no_sale'] &&
-            incoming().checkInAt == existing().checkInAt &&
-            incoming().checkInLat == existing().checkInLat &&
-            incoming().checkInLng == existing().checkInLng &&
-            incoming().checkInAccuracyM == existing().checkInAccuracyM &&
-            incoming().checkInDistanceM == existing().checkInDistanceM &&
-            incoming().checkOutAt == request.time &&
-            (!existing().flagged || incoming().flagged == true) &&
-            incoming().flagReasons.hasAll(existing().flagReasons) &&
-            !existsAfter(/databases/$(database)/documents/activeVisits/$(request.auth.uid)) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'checkOutAt', 'checkOutLat', 'checkOutLng',
-              'checkOutAccuracyM', 'checkOutDistanceM',
-              'flagged', 'flagReasons', 'flagReasonText', 'noSaleReason', 'remark', 'updatedAt'
-            ]))
+      allow update: if isValidId(visitId) &&
+        request.resource.data.keys().size() == 32 &&
+        isValidVisitUpdate(request.resource.data, resource.data) &&
+        isValidVisitMutableFields(request.resource.data) && (
+          isAdmin() ||
+          (isActiveSalesman() && isValidSalesmanCheckout(request.resource.data, resource.data))
         );
       allow delete: if isValidId(visitId) && isAdmin();
     }
@@ -745,79 +796,65 @@ service cloud.firestore {
     }
 
     match /salesDocuments/{docId} {
+      // Phase 5.6: Authoritative posted invoices & credit notes are committed strictly
+      // via the trusted server (Firebase Admin SDK). Direct client SDK writes are limited
+      // to Admin drafts only (status == 'draft', docNumber == '', zero paidPaise).
       allow get, list: if isAdmin();
       allow create: if isAdmin() && hasValidBizCreateMeta(incoming(), docId) &&
-        incoming().docType in ['quotation', 'sales_order', 'delivery_challan', 'invoice', 'credit_note'] &&
-        incoming().status in ['draft', 'pending_approval', 'posted'] &&
+        incoming().docType in ['quotation', 'sales_order', 'delivery_challan', 'invoice'] &&
+        incoming().status == 'draft' &&
+        incoming().docNumber == '' &&
         isValidDateStr(incoming().docDate) &&
         isNonNegInt(incoming().grandTotalPaise) &&
-        isNonNegInt(incoming().paidPaise) &&
-        isNonNegInt(incoming().balancePaise) &&
-        incoming().paidPaise + incoming().balancePaise == incoming().grandTotalPaise &&
-        incoming().lines is list && incoming().lines.size() >= 1 && incoming().lines.size() <= 100 &&
-        (incoming().status != 'posted' || (incoming().docNumber is string && incoming().docNumber.size() >= 1 && incoming().docNumber.size() <= 16));
-      allow update: if isAdmin() && (
-        (existing().status in ['draft', 'pending_approval'] &&
-          hasValidBizUpdateMeta(docId) &&
-          isBizDocStatus(incoming().status) &&
-          incoming().docType == existing().docType &&
-          isNonNegInt(incoming().grandTotalPaise) &&
-          isNonNegInt(incoming().paidPaise) &&
-          isNonNegInt(incoming().balancePaise) &&
-          incoming().paidPaise + incoming().balancePaise == incoming().grandTotalPaise) ||
-        isPaymentProjectionOnlyUpdate()
-      );
+        incoming().paidPaise == 0 &&
+        incoming().balancePaise == incoming().grandTotalPaise &&
+        incoming().lines is list && incoming().lines.size() >= 1 && incoming().lines.size() <= 100;
+      allow update: if isAdmin() &&
+        existing().status == 'draft' &&
+        incoming().status == 'draft' &&
+        incoming().docNumber == '' &&
+        hasValidBizUpdateMeta(docId) &&
+        incoming().docType == existing().docType &&
+        isNonNegInt(incoming().grandTotalPaise) &&
+        incoming().paidPaise == 0 &&
+        incoming().balancePaise == incoming().grandTotalPaise;
       allow delete: if false;
     }
 
     match /purchaseDocuments/{docId} {
+      // Phase 5.6: Direct client SDK writes limited to Admin drafts only.
       allow get, list: if isAdmin();
       allow create: if isAdmin() && hasValidBizCreateMeta(incoming(), docId) &&
-        incoming().docType in ['purchase_order', 'purchase_receipt', 'purchase_bill', 'debit_note'] &&
-        incoming().status in ['draft', 'pending_approval', 'posted'] &&
+        incoming().docType in ['purchase_order', 'purchase_receipt', 'purchase_bill'] &&
+        incoming().status == 'draft' &&
+        incoming().docNumber == '' &&
         isValidDateStr(incoming().docDate) &&
         isNonNegInt(incoming().grandTotalPaise) &&
-        isNonNegInt(incoming().paidPaise) &&
-        isNonNegInt(incoming().balancePaise) &&
-        incoming().paidPaise + incoming().balancePaise == incoming().grandTotalPaise &&
+        incoming().paidPaise == 0 &&
+        incoming().balancePaise == incoming().grandTotalPaise &&
         incoming().lines is list && incoming().lines.size() >= 1 && incoming().lines.size() <= 100;
-      allow update: if isAdmin() && (
-        (existing().status in ['draft', 'pending_approval'] &&
-          hasValidBizUpdateMeta(docId) &&
-          isBizDocStatus(incoming().status) &&
-          incoming().docType == existing().docType &&
-          isNonNegInt(incoming().grandTotalPaise) &&
-          isNonNegInt(incoming().paidPaise) &&
-          isNonNegInt(incoming().balancePaise) &&
-          incoming().paidPaise + incoming().balancePaise == incoming().grandTotalPaise) ||
-        isPaymentProjectionOnlyUpdate()
-      );
+      allow update: if isAdmin() &&
+        existing().status == 'draft' &&
+        incoming().status == 'draft' &&
+        incoming().docNumber == '' &&
+        hasValidBizUpdateMeta(docId) &&
+        incoming().docType == existing().docType &&
+        isNonNegInt(incoming().grandTotalPaise) &&
+        incoming().paidPaise == 0 &&
+        incoming().balancePaise == incoming().grandTotalPaise;
       allow delete: if false;
     }
 
     match /payments/{paymentId} {
-      // Immutable financial receipt/payment ledger — never edited or deleted.
+      // Phase 5.6: Authoritative financial receipt/payment ledger — server Admin SDK only.
       allow get, list: if isAdmin();
-      allow create: if isAdmin() && hasValidBizImmutableMeta(incoming(), paymentId) &&
-        incoming().direction in ['in', 'out'] &&
-        incoming().mode in ['cash', 'upi', 'bank', 'cheque', 'card'] &&
-        isValidDateStr(incoming().paymentDate) &&
-        isPosInt(incoming().amountPaise) &&
-        isNonNegInt(incoming().allocatedPaise) &&
-        isNonNegInt(incoming().unallocatedAdvancePaise) &&
-        incoming().allocatedPaise + incoming().unallocatedAdvancePaise == incoming().amountPaise &&
-        incoming().status == 'posted';
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
 
     match /expenses/{expenseId} {
+      // Phase 5.6: Authoritative expense/other-income ledger — server Admin SDK only.
       allow get, list: if isAdmin();
-      allow create: if isAdmin() && hasValidBizImmutableMeta(incoming(), expenseId) &&
-        incoming().kind in ['expense', 'other_income'] &&
-        isValidDateStr(incoming().entryDate) &&
-        isPosInt(incoming().totalPaise) &&
-        incoming().status == 'posted';
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
 
     match /cashBankAccounts/{accountId} {
@@ -832,44 +869,21 @@ service cloud.firestore {
     }
 
     match /cashBankTransfers/{transferId} {
+      // Phase 5.6: Authoritative contra transfer ledger — server Admin SDK only.
       allow get, list: if isAdmin();
-      allow create: if isAdmin() && hasValidBizImmutableMeta(incoming(), transferId) &&
-        isValidDateStr(incoming().transferDate) &&
-        incoming().fromAccountId != incoming().toAccountId &&
-        isPosInt(incoming().amountPaise);
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
 
     match /stockMovements/{moveId} {
-      // Immutable append-only stock ledger (source of truth for MWA valuation).
+      // Phase 5.6: Immutable append-only stock ledger — server Admin SDK only.
       allow get, list: if isAdmin();
-      allow create: if isAdmin() && hasValidBizImmutableMeta(incoming(), moveId) &&
-        incoming().movementType in [
-          'opening', 'purchase_receipt', 'purchase_bill', 'sale_invoice',
-          'sale_return', 'purchase_return', 'adjustment_in', 'adjustment_out',
-          'transfer_out', 'transfer_in'
-        ] &&
-        isValidDateStr(incoming().movementDate) &&
-        incoming().qtyDelta is number && incoming().qtyDelta != 0 &&
-        incoming().unitCostPaise is int && incoming().unitCostPaise >= 0;
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
 
     match /stockBalances/{balanceId} {
-      // Concurrency-safe projection maintained inside Firestore transactions alongside stockMovements.
+      // Phase 5.6: Concurrency-safe stock balance projection — server Admin SDK only.
       allow get, list: if isAdmin();
-      allow create: if isAdmin() && hasValidBizCreateMeta(incoming(), balanceId) &&
-        incoming().itemId is string && incoming().warehouseId is string &&
-        incoming().qtyOnHand is number &&
-        isNonNegInt(incoming().avgUnitCostPaise) &&
-        isNonNegInt(incoming().totalValuePaise);
-      allow update: if isAdmin() && hasValidBizUpdateMeta(balanceId) &&
-        incoming().itemId == existing().itemId &&
-        incoming().warehouseId == existing().warehouseId &&
-        incoming().qtyOnHand is number &&
-        isNonNegInt(incoming().avgUnitCostPaise) &&
-        isNonNegInt(incoming().totalValuePaise);
-      allow delete: if false;
+      allow create, update, delete: if false;
     }
 
     match /accounts/{accountId} {
@@ -884,60 +898,33 @@ service cloud.firestore {
     }
 
     match /journalEntries/{entryId} {
-      // Immutable balanced double-entry journals — corrections strictly via reversal entry.
+      // Phase 5.6: Immutable balanced double-entry journals — server Admin SDK only.
       allow get, list: if isAdmin();
-      allow create: if isAdmin() && hasValidBizImmutableMeta(incoming(), entryId) &&
-        isValidDateStr(incoming().entryDate) &&
-        incoming().lines is list && incoming().lines.size() >= 2 && incoming().lines.size() <= 100 &&
-        isPosInt(incoming().totalDebitPaise) &&
-        isPosInt(incoming().totalCreditPaise) &&
-        incoming().totalDebitPaise == incoming().totalCreditPaise &&
-        incoming().status == 'posted';
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
 
     match /documentSequences/{seqId} {
+      // Phase 5.6: Authoritative atomic document sequence counters — server Admin SDK only.
       allow get, list: if isAdmin();
-      allow create: if isAdmin() && isValidId(seqId) &&
-        incoming().id == seqId &&
-        incoming().lastNumber is int && incoming().lastNumber >= 1 &&
-        incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(seqId) &&
-        incoming().id == existing().id &&
-        incoming().docType == existing().docType &&
-        incoming().financialYear == existing().financialYear &&
-        incoming().lastNumber is int &&
-        incoming().lastNumber == existing().lastNumber + 1 &&
-        incoming().updatedAt == request.time;
-      allow delete: if false;
+      allow create, update, delete: if false;
     }
 
     match /idempotencyKeys/{keyId} {
-      // Atomic create-once guard against duplicate invoice/payment/reversal posting retries.
+      // Phase 5.6: Authoritative idempotency lock records — server Admin SDK only.
       allow get, list: if isAdmin();
-      allow create: if isAdmin() && isValidId(keyId) &&
-        incoming().id == keyId &&
-        incoming().createdAt == request.time &&
-        incoming().createdByUid == request.auth.uid &&
-        incoming().resultDocId is string && incoming().resultDocId.size() >= 1;
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
 
     match /businessAuditLogs/{logId} {
+      // Phase 5.6: Authoritative financial audit logs — server Admin SDK only.
       allow get, list: if isAdmin();
-      allow create: if isAdmin() && hasValidBizImmutableMeta(incoming(), logId) &&
-        incoming().actorUid == request.auth.uid &&
-        isOptionalBoundedString(incoming().summary, 400);
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
 
     match /migrationManifests/{manifestId} {
-      // Non-production dry-run/import tracking manifests — create-once immutable.
+      // Phase 5.6: Non-production migration manifests — server Admin SDK only.
       allow get, list: if isAdmin();
-      allow create: if isAdmin() && hasValidBizImmutableMeta(incoming(), manifestId) &&
-        incoming().sourceEnv == 'preview_local_storage' &&
-        incoming().targetEnv in ['dry_run', 'emulator'];
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
   }
 }
