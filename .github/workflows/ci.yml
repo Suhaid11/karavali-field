@@ -91,7 +91,7 @@ jobs:
       - name: Install Firebase CLI for local Emulators
         run: npm install --global firebase-tools@15
 
-      - name: Run full 7-step Auth + Firestore Emulator certification suite (demo-karavali-feild only)
+      - name: Run full 8-step Auth + Firestore Emulator certification suite (demo-karavali-feild only)
         run: npm run test:emulator
 
       - name: Install Chromium for Playwright browser E2E

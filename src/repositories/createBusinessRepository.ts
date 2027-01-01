@@ -45,6 +45,7 @@ export function createBusinessRepository(options?: {
   emulatorHost?: string;
   projectId?: string;
   liveWritesApproved?: boolean;
+  organizationId?: string;
 }): BusinessRepository {
   const env = resolveBusinessEnvironment(options);
 
@@ -60,7 +61,7 @@ export function createBusinessRepository(options?: {
       );
     }
     const emuDb = getOrCreateEmulatorFirestore(env.projectId, env.emulatorHost);
-    return new FirestoreBusinessRepository(emuDb, env);
+    return new FirestoreBusinessRepository(emuDb, env, options?.organizationId);
   }
 
   throw new EnvironmentBlockedError(

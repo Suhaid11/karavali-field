@@ -114,6 +114,168 @@ test('Karavali Field Browser E2E: Admin, Salesman, Security Fail-Closed, Mobile 
       await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: tabName }).waitFor({ state: 'visible' });
     }
 
+    // Phase 5.9: Verify explicit Preview Mode banner and removal of Shop Approval tabs
+    await page.getByText(/Preview Mode/i).first().waitFor({ state: 'visible' });
+    assert.equal(await page.getByRole('button', { name: /^Pending\b/i }).count(), 0, 'Pending approval tab must be removed');
+    assert.equal(await page.getByRole('button', { name: /^Rejected\b/i }).count(), 0, 'Rejected approval tab must be removed');
+
+    // Phase 5.9 + 5.12: Admin opens Add Shop, verifies missing-GPS disabled Google Maps button, captures GPS, verifies active Google Maps URL, and saves immediately active shop
+    await page.getByRole('button', { name: /Add shop/i }).first().click();
+    const modal = page.locator('[role="dialog"][aria-labelledby="shop-form-title"]');
+    await modal.getByTestId('google-maps-nav-disabled').waitFor({ state: 'visible' });
+    await modal.getByText(/Location unavailable/i).waitFor({ state: 'visible' });
+
+    await page.getByRole('button', { name: /Use current location/i }).click();
+    await page.waitForTimeout(300);
+    const modalNavLink = modal.getByTestId('google-maps-nav-link');
+    await modalNavLink.waitFor({ state: 'visible' });
+    const modalNavHref = await modalNavLink.getAttribute('href');
+    assert.ok(
+      modalNavHref &&
+        modalNavHref.startsWith('https://www.google.com/maps/dir/?api=1&destination=') &&
+        modalNavHref.includes('&travelmode=driving&dir_action=navigate') &&
+        !modalNavHref.includes('key='),
+      `Unexpected Google Maps navigation URL in Shop modal: ${modalNavHref}`,
+    );
+    assert.equal(await modalNavLink.getAttribute('target'), '_blank');
+    assert.equal(await modalNavLink.getAttribute('rel'), 'noopener noreferrer');
+
+    await page.getByPlaceholder('e.g. Sri Lakshmi Super Mart').fill('E2E Admin Anchor Shop');
+    await page.getByPlaceholder('10-digit number').fill('9845011122');
+    await page.getByPlaceholder('e.g. Locality or neighbourhood').fill('Hampankatta');
+    await page.getByRole('button', { name: /Save shop/i }).click();
+    await modal.waitFor({ state: 'hidden', timeout: 5000 });
+    await page.getByText('E2E Admin Anchor Shop').first().waitFor({ state: 'visible' });
+
+    // Phase 5.12: Verify Shop Directory card Navigate with Google Maps link
+    const cardNavLink = page.getByTestId('google-maps-nav-link').first();
+    await cardNavLink.waitFor({ state: 'visible' });
+    const cardNavHref = await cardNavLink.getAttribute('href');
+    assert.ok(
+      cardNavHref && cardNavHref.startsWith('https://www.google.com/maps/dir/?api=1&destination='),
+      `Expected valid Google Maps URL on Shop Directory card, got: ${cardNavHref}`,
+    );
+
+    // Phase 5.12: Verify upgraded Team View (overview metrics, separate Admins/Salesmen sections,
+    // Pending Approval -> Approve/Reject confirmation modal, and 12-salesman pagination for 10+ capacity)
+    await page.evaluate(() => {
+      const existing = JSON.parse(localStorage.getItem('beatadda_preview_users_v1') || '[]');
+      const extraSalesmen = Array.from({ length: 11 }, (_, i) => ({
+        uid: `preview-sales-extra-${i + 2}`,
+        email: `sales${i + 2}@karavali.invalid`,
+        displayName: `Field Salesman ${String(i + 2).padStart(2, '0')}`,
+        phone: `9845001${String(i + 2).padStart(3, '0')}`,
+        role: 'salesman',
+        active: true,
+        accountStatus: 'active',
+        organizationId: 'org_karavali_default',
+      }));
+      const pendingUsers = [
+        {
+          uid: 'preview-unassigned-pending-1',
+          email: 'delight.preview@karavali.invalid',
+          displayName: 'Delight Unassigned Account',
+          phone: '',
+          role: 'pending',
+          active: false,
+          accountStatus: 'pending_approval',
+          organizationId: 'org_karavali_default',
+          createdAt: '2026-12-31T10:45:00.000Z',
+        },
+        {
+          uid: 'preview-sales-pending-1',
+          email: 'pending1@karavali.invalid',
+          displayName: 'Pending Recruit One',
+          phone: '9845099001',
+          role: 'salesman',
+          active: false,
+          accountStatus: 'pending_approval',
+          organizationId: 'org_karavali_default',
+          createdAt: '2026-12-31T08:15:00.000Z',
+        },
+        {
+          uid: 'preview-sales-pending-2',
+          email: 'pending2@karavali.invalid',
+          displayName: 'Pending Recruit Two',
+          phone: '9845099002',
+          role: 'salesman',
+          active: false,
+          accountStatus: 'pending_approval',
+          organizationId: 'org_karavali_default',
+          createdAt: '2026-12-31T09:30:00.000Z',
+        },
+      ];
+      localStorage.setItem('beatadda_preview_users_v1', JSON.stringify([...existing, ...extraSalesmen, ...pendingUsers]));
+    });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: /Explore with sample data/i }).click();
+    await page.getByRole('navigation', { name: 'Primary' }).waitFor({ state: 'visible' });
+
+    await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Team' }).click();
+    await page.getByTestId('team-overview-metrics').waitFor({ state: 'visible' });
+    await page.getByTestId('team-pending-access-section').waitFor({ state: 'visible' });
+    await page.getByTestId('pending-access-row-preview-unassigned-pending-1').waitFor({ state: 'visible' });
+    await page.getByTestId('active-admin-count').waitFor({ state: 'visible' });
+    await page.getByTestId('team-admins-section').waitFor({ state: 'visible' });
+    await page.getByTestId('team-salesmen-section').waitFor({ state: 'visible' });
+    await page.getByText(/equal operational authority/i).waitFor({ state: 'visible' });
+
+    // Assign unassigned pending account as Field Salesman directly from Pending Access Requests section
+    await page.getByTestId('pending-access-approve-preview-unassigned-pending-1').click();
+    await page.getByTestId('team-confirm-dialog').waitFor({ state: 'visible' });
+    await page.getByTestId('team-confirm-proceed').click();
+    await page.getByTestId('team-confirm-dialog').waitFor({ state: 'hidden' });
+
+    // Verify 10+ salesman pagination (13+ active salesmen -> page 1 shows 10, Next opens page 2)
+    await page.getByTestId('team-page-next').waitFor({ state: 'visible' });
+    await page.getByTestId('team-page-next').click();
+    await page.getByText(/Showing 11–/i).waitFor({ state: 'visible' });
+
+    // Verify Pending Approval tab -> shows registration date, Make Admin option, & Approve Salesman via Confirmation Modal
+    await page.getByTestId('salesman-tab-pending_approval').click();
+    await page.getByTestId('team-joined-preview-sales-pending-1').waitFor({ state: 'visible' });
+    await page.getByTestId('make-admin-preview-sales-pending-1').waitFor({ state: 'visible' });
+    await page.getByTestId('approve-salesman-preview-sales-pending-1').click();
+    await page.getByTestId('team-confirm-dialog').waitFor({ state: 'visible' });
+    await page.getByTestId('team-confirm-proceed').click();
+    await page.getByTestId('team-confirm-dialog').waitFor({ state: 'hidden' });
+
+    // Verify Reject Salesman with rejection note via Confirmation Modal
+    await page.getByTestId('reject-salesman-preview-sales-pending-2').click();
+    await page.getByTestId('team-rejection-reason-input').fill('Outside Bengaluru territory');
+    await page.getByTestId('team-confirm-proceed').click();
+    await page.getByTestId('salesman-tab-rejected').click();
+    await page.getByText('Pending Recruit Two').waitFor({ state: 'visible' });
+    await page.getByText(/Outside Bengaluru territory/i).waitFor({ state: 'visible' });
+
+    // Phase 5.9: Admin assigns a route to Preview Salesman so Salesman can add instant active shops to their assigned route
+    await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Routes' }).click();
+    await page.getByRole('button', { name: /New route/i }).click();
+    await page.locator('#route-name').fill('E2E Kadri Beat');
+    await page.locator('[role="dialog"][aria-labelledby="route-form-title"]').getByText('E2E Admin Anchor Shop').first().click();
+    await page.locator('[role="dialog"][aria-labelledby="route-form-title"]').getByRole('button', { name: /Save route/i }).click();
+    await page.locator('[role="dialog"][aria-labelledby="route-form-title"]').waitFor({ state: 'hidden', timeout: 5000 });
+    await page.getByText('E2E Kadri Beat').first().waitFor({ state: 'visible' });
+
+    // Phase 5.9 + 5.12: Verify Settings travel mode selector (Two-wheeler) & Admin-only System Diagnostics panel
+    await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Settings' }).click();
+    await page.getByTestId('nav-mode-two-wheeler').click();
+    assert.equal(await page.getByTestId('nav-mode-two-wheeler').getAttribute('aria-pressed'), 'true');
+    await page.getByText(/System Diagnostics/i).first().waitFor({ state: 'visible' });
+    const diagText = await page.evaluate(() => document.body.innerText);
+    assert.ok(diagText.includes('karavali-feild-route'), 'Diagnostics must display active Firebase project ID');
+    assert.ok(diagText.includes('(default)'), 'Diagnostics must display Firestore database ID');
+    assert.ok(diagText.includes('org_karavali_default'), 'Diagnostics must display organisation ID');
+    assert.equal(diagText.includes('AIzaSy'), false, 'Diagnostics must NEVER leak Firebase API keys');
+
+    // Verify Google Maps link on Shops card reflects newly selected two-wheeler travel mode
+    await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Shops' }).click();
+    const twoWheelerHref = await page.getByTestId('google-maps-nav-link').first().getAttribute('href');
+    assert.ok(
+      twoWheelerHref && twoWheelerHref.includes('travelmode=two-wheeler'),
+      `Expected travelmode=two-wheeler after switching Settings mode, got: ${twoWheelerHref}`,
+    );
+
     // Open Business Suite
     await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Business' }).click();
     await page.getByRole('heading', { name: 'Business Suite' }).waitFor({ state: 'visible' });
@@ -304,15 +466,24 @@ test('Karavali Field Browser E2E: Admin, Salesman, Security Fail-Closed, Mobile 
     await page.getByRole('button', { name: 'Return Unsold' }).click();
     await page.getByRole('heading', { name: /Return Unsold Stock/i }).waitFor({ state: 'visible' });
 
-    // Create a new shop via + Add Shop as Salesman (Phase 5.5 minimal shop creation + GPS lock)
+    // Create a new shop via + Add Shop as Salesman inside their assigned route (Phase 5.9 instant active shop)
     await page.getByRole('button', { name: /Add shop/i }).click();
     await page.getByRole('button', { name: /Use current location/i }).click();
     await page.waitForTimeout(300);
     await page.getByPlaceholder('e.g. Sri Lakshmi Super Mart').fill('E2E Kadri Stores');
     await page.getByPlaceholder('10-digit number').fill('9845077665');
     await page.getByPlaceholder('e.g. Locality or neighbourhood').fill('Kadri');
-    await page.getByRole('button', { name: /Save shop|Save for admin approval/i }).click();
+    await page.getByRole('button', { name: /Save shop/i }).click();
     await page.locator('[role="dialog"][aria-labelledby="shop-form-title"]').waitFor({ state: 'hidden', timeout: 5000 });
+
+    // Phase 5.9: Verify Salesman-created shop is immediately active (never pending_approval)
+    const salesmanCreatedShop = await page.evaluate(() => {
+      const shops = JSON.parse(localStorage.getItem('beatadda_preview_shops_v1') || '[]');
+      return shops.find((s) => s.shopName === 'E2E Kadri Stores') || null;
+    });
+    assert.ok(salesmanCreatedShop, 'Expected E2E Kadri Stores to persist immediately');
+    assert.equal(salesmanCreatedShop.status, 'active', 'Salesman-created shop must be immediately active');
+    assert.equal(salesmanCreatedShop.organizationId, 'org_karavali_default', 'Shop must carry canonical organizationId');
 
     // Open Sales (mobile bottom nav) and post a live GST Invoice with split Cash + UPI collection
     await page.getByRole('button', { name: 'Sales', exact: true }).click();

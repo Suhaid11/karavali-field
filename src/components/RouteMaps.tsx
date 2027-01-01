@@ -13,6 +13,11 @@ import type { Shop, VisitStatus } from '../types';
 import type { Translations } from '../i18n/translations';
 import { DEFAULT_BENGALURU_CENTER } from '../data/sampleData';
 import { isValidCoordinates } from '../utils/geo';
+import {
+  GOOGLE_MAPS_NAV_LABEL,
+  LOCATION_UNAVAILABLE_MESSAGE,
+  tryBuildGoogleMapsDirectionsUrl,
+} from '../utils/googleMapsNavigation';
 import { extractMapTileError, fitBengaluruOverview, OPENFREEMAP_STYLE_URL } from './ShopMap';
 
 const ROUTE_LINE_SOURCE_ID = 'karavali-route-line-src';
@@ -278,7 +283,7 @@ export function RoutePickerMap({
       <div
         ref={containerRef}
         data-testid="route-picker-map"
-        aria-label="Pick approved shops for route (OpenFreeMap)"
+        aria-label="Pick active shops for route (OpenFreeMap)"
         className="h-full w-full"
       />
       <button
@@ -453,6 +458,38 @@ export function TodayRouteMap({
       metaEl.style.color = '#334155';
       metaEl.style.marginTop = '2px';
       popupEl.appendChild(metaEl);
+
+      const navResult = tryBuildGoogleMapsDirectionsUrl({
+        lat: selectedTarget.shop.lat,
+        lng: selectedTarget.shop.lng,
+      });
+      const navLabel = t?.navigateGoogleMaps || GOOGLE_MAPS_NAV_LABEL;
+      if (navResult.ok) {
+        const navLink = document.createElement('a');
+        navLink.href = navResult.url;
+        navLink.target = '_blank';
+        navLink.rel = 'noopener noreferrer';
+        navLink.textContent = navLabel;
+        navLink.setAttribute('aria-label', `${navLabel}: ${selectedTarget.shop.shopName}`);
+        navLink.style.display = 'inline-flex';
+        navLink.style.alignItems = 'center';
+        navLink.style.marginTop = '8px';
+        navLink.style.padding = '6px 10px';
+        navLink.style.borderRadius = '8px';
+        navLink.style.background = '#0B57D0';
+        navLink.style.color = '#FFFFFF';
+        navLink.style.fontSize = '12px';
+        navLink.style.fontWeight = '600';
+        navLink.style.textDecoration = 'none';
+        popupEl.appendChild(navLink);
+      } else {
+        const unavailableEl = document.createElement('div');
+        unavailableEl.textContent = t?.locationUnavailableGps || LOCATION_UNAVAILABLE_MESSAGE;
+        unavailableEl.style.fontSize = '11px';
+        unavailableEl.style.color = '#B45309';
+        unavailableEl.style.marginTop = '6px';
+        popupEl.appendChild(unavailableEl);
+      }
 
       popupRef.current = new Popup({ offset: [0, -22], closeButton: true, closeOnClick: false })
         .setLngLat([selectedTarget.shop.lng, selectedTarget.shop.lat])

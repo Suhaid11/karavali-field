@@ -30,6 +30,13 @@ import {
   searchPhotonPlaces,
   type PlaceSearchResult,
 } from '../utils/geocoding';
+import { isShopActiveForDisplay } from '../utils/organization';
+import { loadNavTravelMode } from '../utils/teamManagement';
+import {
+  GOOGLE_MAPS_NAV_LABEL,
+  LOCATION_UNAVAILABLE_MESSAGE,
+  tryBuildGoogleMapsDirectionsUrl,
+} from '../utils/googleMapsNavigation';
 
 // Explicitly register MapLibre v6 worker URL so Vite dev pre-bundling and production builds both load tiles reliably
 setWorkerUrl(maplibreWorkerUrl);
@@ -88,9 +95,7 @@ export function extractMapTileError(evt: unknown): string | null {
 }
 
 function colorForStatus(status: ShopStatus): string {
-  if (status === 'approved') return '#0B57D0';
-  if (status === 'pending_approval') return '#A14A00';
-  return '#B42318';
+  return isShopActiveForDisplay({ status }) ? '#0B57D0' : '#64748B';
 }
 
 function createPinElement(color: string, active: boolean, label: string, size = 32): HTMLButtonElement {
@@ -356,8 +361,8 @@ export function ShopDirectoryMap({
   // Admin-only coverage layer toggles
   const [layersOpen, setLayersOpen] = useState(false);
   const [showRoads, setShowRoads] = useState(true);
-  const [showApproved, setShowApproved] = useState(true);
-  const [showPending, setShowPending] = useState(true);
+  const [showActiveShops, setShowActiveShops] = useState(true);
+  const [showInactiveShops, setShowInactiveShops] = useState(false);
   const [showVisited, setShowVisited] = useState(true);
   const [showRoutes, setShowRoutes] = useState(false);
 
@@ -383,26 +388,25 @@ export function ShopDirectoryMap({
   );
 
   const visibleShops = useMemo(() => {
-    if (!isAdmin) return validShops;
+    if (!isAdmin) return validShops.filter((s) => isShopActiveForDisplay(s));
     return validShops.filter((s) => {
-      if (s.status === 'approved') return showApproved;
-      if (s.status === 'pending_approval') return showPending;
-      return true;
+      if (isShopActiveForDisplay(s)) return showActiveShops;
+      return showInactiveShops;
     });
-  }, [isAdmin, validShops, showApproved, showPending]);
+  }, [isAdmin, validShops, showActiveShops, showInactiveShops]);
 
   const useClustering = visibleShops.length >= CLUSTER_THRESHOLD;
 
   const layerCounts = useMemo(() => {
-    let approved = 0;
-    let pending = 0;
+    let active = 0;
+    let inactive = 0;
     let visited = 0;
     for (const s of validShops) {
-      if (s.status === 'approved') approved += 1;
-      if (s.status === 'pending_approval') pending += 1;
+      if (isShopActiveForDisplay(s)) active += 1;
+      else inactive += 1;
       if (visitedShopIdSet.has(s.id)) visited += 1;
     }
-    return { approved, pending, visited, routes: (routes || []).length };
+    return { active, inactive, visited, routes: (routes || []).length };
   }, [validShops, visitedShopIdSet, routes]);
 
   const localSearchResults = useMemo(() => {
@@ -754,6 +758,41 @@ export function ShopDirectoryMap({
         popupEl.appendChild(addrEl);
       }
 
+      const navResult = tryBuildGoogleMapsDirectionsUrl(
+        {
+          lat: selectedTarget.lat,
+          lng: selectedTarget.lng,
+        },
+        { travelMode: loadNavTravelMode() },
+      );
+      const navLabel = t?.navigateGoogleMaps || GOOGLE_MAPS_NAV_LABEL;
+      if (navResult.ok) {
+        const navLink = document.createElement('a');
+        navLink.href = navResult.url;
+        navLink.target = '_blank';
+        navLink.rel = 'noopener noreferrer';
+        navLink.textContent = navLabel;
+        navLink.setAttribute('aria-label', `${navLabel}: ${selectedTarget.shopName}`);
+        navLink.style.display = 'inline-flex';
+        navLink.style.alignItems = 'center';
+        navLink.style.marginTop = '8px';
+        navLink.style.padding = '6px 10px';
+        navLink.style.borderRadius = '8px';
+        navLink.style.background = '#0B57D0';
+        navLink.style.color = '#FFFFFF';
+        navLink.style.fontSize = '12px';
+        navLink.style.fontWeight = '600';
+        navLink.style.textDecoration = 'none';
+        popupEl.appendChild(navLink);
+      } else {
+        const unavailableEl = document.createElement('div');
+        unavailableEl.textContent = t?.locationUnavailableGps || LOCATION_UNAVAILABLE_MESSAGE;
+        unavailableEl.style.fontSize = '11px';
+        unavailableEl.style.color = '#B45309';
+        unavailableEl.style.marginTop = '6px';
+        popupEl.appendChild(unavailableEl);
+      }
+
       popupRef.current = new Popup({
         offset: [0, -40],
         closeButton: true,
@@ -991,33 +1030,35 @@ export function ShopDirectoryMap({
                 <span className="inline-flex items-center gap-2 text-ink">
                   <input
                     type="checkbox"
-                    checked={showApproved}
-                    onChange={(e) => setShowApproved(e.target.checked)}
+                    checked={showActiveShops}
+                    onChange={(e) => setShowActiveShops(e.target.checked)}
                     className="h-3.5 w-3.5 accent-brand"
                   />
-                  <span>{t?.layerApprovedShops || 'Approved shops'}</span>
+                  <span>Active shops</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5 tabular-nums text-ink-muted">
                   <span className="h-2.5 w-2.5 rounded-full bg-[#0B57D0]" />
-                  {layerCounts.approved}
+                  {layerCounts.active}
                 </span>
               </label>
 
-              <label className="flex items-center justify-between gap-2 cursor-pointer py-0.5">
-                <span className="inline-flex items-center gap-2 text-ink">
-                  <input
-                    type="checkbox"
-                    checked={showPending}
-                    onChange={(e) => setShowPending(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-brand"
-                  />
-                  <span>{t?.layerPendingShops || 'Pending shops'}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5 tabular-nums text-ink-muted">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#A14A00]" />
-                  {layerCounts.pending}
-                </span>
-              </label>
+              {layerCounts.inactive > 0 && (
+                <label className="flex items-center justify-between gap-2 cursor-pointer py-0.5">
+                  <span className="inline-flex items-center gap-2 text-ink">
+                    <input
+                      type="checkbox"
+                      checked={showInactiveShops}
+                      onChange={(e) => setShowInactiveShops(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-brand"
+                    />
+                    <span>Inactive shops</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 tabular-nums text-ink-muted">
+                    <span className="h-2.5 w-2.5 rounded-full bg-slate-500" />
+                    {layerCounts.inactive}
+                  </span>
+                </label>
+              )}
 
               <label className="flex items-center justify-between gap-2 cursor-pointer py-0.5">
                 <span className="inline-flex items-center gap-2 text-ink">

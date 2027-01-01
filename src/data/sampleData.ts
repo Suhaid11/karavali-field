@@ -1,5 +1,6 @@
 import type { AppUser, RoutePlan, SaleChangeLog, SaleEntry, Shop, ShopChangeLog, VisitRecord } from '../types';
 import { BENGALURU_CENTER } from '../utils/geo';
+import { DEFAULT_ORGANIZATION_ID } from '../utils/organization';
 import { getIndiaDateString, getWeekdayForDateString } from '../utils/routes';
 
 export const DEFAULT_BENGALURU_CENTER = BENGALURU_CENTER; // 12.9716, 77.5946
@@ -12,6 +13,7 @@ export const SAMPLE_USERS: AppUser[] = [
     phone: '9845011223',
     role: 'admin',
     active: true,
+    organizationId: DEFAULT_ORGANIZATION_ID,
   },
   {
     uid: 'preview-salesman-1',
@@ -20,6 +22,7 @@ export const SAMPLE_USERS: AppUser[] = [
     phone: '9448123456',
     role: 'salesman',
     active: true,
+    organizationId: DEFAULT_ORGANIZATION_ID,
   },
   {
     uid: 'preview-salesman-2',
@@ -28,6 +31,7 @@ export const SAMPLE_USERS: AppUser[] = [
     phone: '9880234567',
     role: 'salesman',
     active: true,
+    organizationId: DEFAULT_ORGANIZATION_ID,
   },
 ];
 
@@ -39,6 +43,7 @@ export const SAMPLE_SHOPS: Shop[] = [
   {
     id: 'shop_blr_whitefield',
     clientId: 'client_blr_whitefield_01',
+    organizationId: DEFAULT_ORGANIZATION_ID,
     shopName: 'Sri Lakshmi Provision Mart',
     ownerName: 'Prakash Hegde',
     phone: '9845123401',
@@ -53,12 +58,13 @@ export const SAMPLE_SHOPS: Shop[] = [
     gpsAccuracyM: 9,
     addressStatus: 'manual',
     photoUrl: '',
-    status: 'approved',
+    status: 'active',
     createdByUid: 'preview-admin-1',
     createdByName: 'Mohd Suhaid',
     createdByRole: 'admin',
-    approvedByUid: 'preview-admin-1',
+    approvedByUid: '',
     rejectionReason: '',
+    routeId: 'route_blr_beat_1',
     createdAtMs: now - 86400000 * 6,
     updatedAtMs: now - 86400000 * 6,
     assignedSalesmanUids: ['preview-salesman-1'],
@@ -66,6 +72,7 @@ export const SAMPLE_SHOPS: Shop[] = [
   {
     id: 'shop_blr_ecity',
     clientId: 'client_blr_ecity_02',
+    organizationId: DEFAULT_ORGANIZATION_ID,
     shopName: 'Neeladri Super Store',
     ownerName: 'Suresh Babu',
     phone: '9448221102',
@@ -80,12 +87,13 @@ export const SAMPLE_SHOPS: Shop[] = [
     gpsAccuracyM: 12,
     addressStatus: 'manual',
     photoUrl: '',
-    status: 'approved',
+    status: 'active',
     createdByUid: 'preview-salesman-1',
     createdByName: 'Arjun Gowda',
     createdByRole: 'salesman',
-    approvedByUid: 'preview-admin-1',
+    approvedByUid: '',
     rejectionReason: '',
+    routeId: 'route_blr_beat_1',
     createdAtMs: now - 86400000 * 4,
     updatedAtMs: now - 86400000 * 3,
     assignedSalesmanUids: ['preview-salesman-1'],
@@ -93,6 +101,7 @@ export const SAMPLE_SHOPS: Shop[] = [
   {
     id: 'shop_blr_yelahanka',
     clientId: 'client_blr_yelahanka_03',
+    organizationId: DEFAULT_ORGANIZATION_ID,
     shopName: 'North Gate Traders',
     ownerName: 'Deepak Rao',
     phone: '9900445503',
@@ -107,12 +116,13 @@ export const SAMPLE_SHOPS: Shop[] = [
     gpsAccuracyM: 14,
     addressStatus: 'manual',
     photoUrl: '',
-    status: 'approved',
+    status: 'active',
     createdByUid: 'preview-salesman-1',
     createdByName: 'Arjun Gowda',
     createdByRole: 'salesman',
-    approvedByUid: 'preview-admin-1',
+    approvedByUid: '',
     rejectionReason: '',
+    routeId: 'route_blr_beat_1',
     createdAtMs: now - 86400000 * 3,
     updatedAtMs: now - 86400000 * 2,
     assignedSalesmanUids: ['preview-salesman-1'],
@@ -120,6 +130,7 @@ export const SAMPLE_SHOPS: Shop[] = [
   {
     id: 'shop_blr_kengeri',
     clientId: 'client_blr_kengeri_04',
+    organizationId: DEFAULT_ORGANIZATION_ID,
     shopName: 'Kaveri Daily Needs',
     ownerName: 'Manjunath K',
     phone: '9740112204',
@@ -134,7 +145,7 @@ export const SAMPLE_SHOPS: Shop[] = [
     gpsAccuracyM: 18,
     addressStatus: 'manual',
     photoUrl: '',
-    status: 'pending_approval',
+    status: 'active',
     createdByUid: 'preview-salesman-1',
     createdByName: 'Arjun Gowda',
     createdByRole: 'salesman',
@@ -142,11 +153,12 @@ export const SAMPLE_SHOPS: Shop[] = [
     rejectionReason: '',
     createdAtMs: now - 3600000 * 5,
     updatedAtMs: now - 3600000 * 5,
-    assignedSalesmanUids: [],
+    assignedSalesmanUids: ['preview-salesman-1'],
   },
   {
     id: 'shop_blr_sarjapur',
     clientId: 'client_blr_sarjapur_05',
+    organizationId: DEFAULT_ORGANIZATION_ID,
     shopName: 'Sarjapur Fresh Mart',
     ownerName: 'Raghavendra Nair',
     phone: '9886334405',
@@ -161,7 +173,7 @@ export const SAMPLE_SHOPS: Shop[] = [
     gpsAccuracyM: 11,
     addressStatus: 'manual',
     photoUrl: '',
-    status: 'pending_approval',
+    status: 'active',
     createdByUid: 'preview-salesman-2',
     createdByName: 'Nagaraj Reddy',
     createdByRole: 'salesman',
@@ -169,13 +181,14 @@ export const SAMPLE_SHOPS: Shop[] = [
     rejectionReason: '',
     createdAtMs: now - 3600000 * 2,
     updatedAtMs: now - 3600000 * 2,
-    assignedSalesmanUids: [],
+    assignedSalesmanUids: ['preview-salesman-2'],
   },
 ];
 
 export const SAMPLE_ROUTES: RoutePlan[] = [
   {
     id: 'route_blr_beat_1',
+    organizationId: DEFAULT_ORGANIZATION_ID,
     name: 'East & North Bengaluru Beat',
     salesmanUid: 'preview-salesman-1',
     salesmanName: 'Arjun Gowda',

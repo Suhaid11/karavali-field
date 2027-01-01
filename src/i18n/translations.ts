@@ -366,6 +366,37 @@ export interface Translations {
   sheetLoadError: string;
   sheetTruncatedWarning: string;
   sheetReloadRecords: string;
+  exportShopsCsv: string;
+  shopsExportedToast: string;
+  navigateGoogleMaps: string;
+  locationUnavailableGps: string;
+  navigateNextStop: string;
+  lastAdminProtected: string;
+  adminsSectionTitle: string;
+  salesmenSectionTitle: string;
+  pendingApprovalTab: string;
+  activeTab: string;
+  suspendedTab: string;
+  rejectedTab: string;
+  rejectUser: string;
+  reactivateUser: string;
+  suspendUser: string;
+  searchTeamPlaceholder: string;
+  assignedRoutesLabel: string;
+  unassignedLabel: string;
+  teamConfirmProceed: string;
+  teamConfirmCancel: string;
+  teamRejectionReasonPlaceholder: string;
+  previousPage: string;
+  nextPage: string;
+  navTravelModeTitle: string;
+  navModeDriving: string;
+  navModeTwoWheeler: string;
+  navModeWalking: string;
+  accountRejectedTitle: string;
+  accountRejectedDesc: string;
+  accountSuspendedTitle: string;
+  accountSuspendedDesc: string;
 }
 
 const en: Translations = {
@@ -469,7 +500,7 @@ const en: Translations = {
   iosGuideStep2: 'Scroll down and tap Add to Home Screen.',
   close: 'Close',
   teamTitle: 'Team & roles',
-  teamSubtitle: 'Admins manage all shops and approve entries. Salesmen only see and add their own shops.',
+  teamSubtitle: 'Admins share full organisation access and manage team permissions. Salesmen access their assigned routes and shops.',
   active: 'Active',
   inactive: 'Inactive',
   makeAdmin: 'Make admin',
@@ -531,7 +562,7 @@ const en: Translations = {
   startDate: 'Start date (India time)',
   weekdaysLabel: 'Weekdays',
   weekdayShort: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
-  approvedShopsOnly: 'Only approved shops can be added to a route.',
+  approvedShopsOnly: 'Only active shops can be added to a route.',
   pickShopsTitle: 'Pick shops',
   routeOrderTitle: 'Visit order',
   optimiseRoute: 'Optimise route',
@@ -542,12 +573,12 @@ const en: Translations = {
   totalDistanceLabel: 'Straight-line distance',
   saveRoute: 'Save route',
   noRoutesTitle: 'No routes yet',
-  noRoutesSubtitle: 'Create your first route using approved shops and assign it to a salesman.',
-  noApprovedShopsForRoute: 'Approve at least one shop before creating a route.',
+  noRoutesSubtitle: 'Create your first route using active shops and assign it to a salesman.',
+  noApprovedShopsForRoute: 'Add at least one active shop before creating a route.',
   errRouteName: 'Enter a route name (at least 2 letters).',
   errRouteSalesman: 'Choose a salesman for this route.',
   errRouteWeekdays: 'Select at least one weekday.',
-  errRouteShops: 'Pick at least one approved shop.',
+  errRouteShops: 'Pick at least one active shop.',
   errRouteDate: 'Choose a valid start date.',
   routeSavedToast: 'Route saved.',
   routeDeletedToast: 'Route deleted. Past visits were kept.',
@@ -594,7 +625,7 @@ const en: Translations = {
   noVisitsForDate: 'No planned stops or visits for this date.',
   shopLabel: 'Shop',
   routeMapLabel: 'Route map',
-  pickOnMapHint: 'Tap approved shop pins to add or remove them from this route.',
+  pickOnMapHint: 'Tap active shop pins to add or remove them from this route.',
   gpsCapturingVisit: 'Reading GPS...',
   gpsManualFallbackVisit: 'Could not read GPS — visit will be flagged for admin review.',
   visitCheckedInToast: 'Checked in.',
@@ -665,8 +696,8 @@ const en: Translations = {
   bengaluruOverview: 'Bengaluru overview',
   coverageLayers: 'Coverage layers',
   layerMappedRoads: 'Mapped roads (OpenStreetMap)',
-  layerApprovedShops: 'Approved shops',
-  layerPendingShops: 'Pending shops',
+  layerApprovedShops: 'Active shops',
+  layerPendingShops: 'Inactive shops',
   layerVisitedShops: 'Visited shops',
   layerAssignedRoutes: 'Assigned route connectors',
   coverageDisclaimer:
@@ -737,6 +768,39 @@ const en: Translations = {
   sheetLoadError: 'Could not load all records from Firestore. Totals are hidden until reload succeeds.',
   sheetTruncatedWarning: 'Safety limit reached while loading records. Narrow your date filter so totals are complete.',
   sheetReloadRecords: 'Reload records',
+  exportShopsCsv: 'Export CSV',
+  shopsExportedToast: 'Exported {count} shops to CSV.',
+  navigateGoogleMaps: 'Navigate with Google Maps',
+  locationUnavailableGps: "Location unavailable — add or update the shop's GPS position first.",
+  navigateNextStop: 'Navigate to next stop',
+  lastAdminProtected: 'Cannot demote or deactivate the last active Admin in this organisation.',
+  adminsSectionTitle: 'Organisation Admins',
+  salesmenSectionTitle: 'Field Salesmen',
+  pendingApprovalTab: 'Pending Approval',
+  activeTab: 'Active',
+  suspendedTab: 'Suspended',
+  rejectedTab: 'Rejected',
+  rejectUser: 'Reject',
+  reactivateUser: 'Reactivate',
+  suspendUser: 'Suspend',
+  searchTeamPlaceholder: 'Search name, email, or phone…',
+  assignedRoutesLabel: 'Routes',
+  unassignedLabel: 'Unassigned',
+  teamConfirmProceed: 'Confirm change',
+  teamConfirmCancel: 'Cancel',
+  teamRejectionReasonPlaceholder: 'Optional note for rejection (e.g. not part of distributor team)',
+  previousPage: 'Previous',
+  nextPage: 'Next',
+  navTravelModeTitle: 'Google Maps navigation mode',
+  navModeDriving: 'Driving',
+  navModeTwoWheeler: 'Two-wheeler',
+  navModeWalking: 'Walking',
+  accountRejectedTitle: 'Access request not approved',
+  accountRejectedDesc:
+    'An organisation Admin declined this Salesman access request. Contact your distributor Admin if this was unexpected.',
+  accountSuspendedTitle: 'Account suspended',
+  accountSuspendedDesc:
+    'Your Karavali Field access is currently suspended by an organisation Admin. Ask an Admin to reactivate your account.',
 };
 
 const kn: Translations = {
@@ -1108,6 +1172,39 @@ const kn: Translations = {
   sheetLoadError: 'Firestore ನಿಂದ ಎಲ್ಲಾ ದಾಖಲೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ. ಮರುಲೋಡ್ ಆಗುವವರೆಗೆ ಮೊತ್ತಗಳನ್ನು ಮರೆಮಾಡಲಾಗಿದೆ.',
   sheetTruncatedWarning: 'ದಾಖಲೆಗಳ ಸುರಕ್ಷತಾ ಮಿತಿ ತಲುಪಿದೆ. ಪೂರ್ಣ ಮೊತ್ತಕ್ಕಾಗಿ ದಿನಾಂಕ ಫಿಲ್ಟರ್ ಕಡಿಮೆ ಮಾಡಿ.',
   sheetReloadRecords: 'ಮರುಲೋಡ್ ಮಾಡಿ',
+  exportShopsCsv: 'CSV ರಫ್ತು',
+  shopsExportedToast: '{count} ಅಂಗಡಿಗಳನ್ನು CSV ಗೆ ರಫ್ತು ಮಾಡಲಾಗಿದೆ.',
+  navigateGoogleMaps: 'Google Maps ನಲ್ಲಿ ದಾರಿ ತೋರಿಸಿ',
+  locationUnavailableGps: 'ಸ್ಥಳ ಲಭ್ಯವಿಲ್ಲ — ಮೊದಲು ಅಂಗಡಿಯ GPS ಸ್ಥಾನವನ್ನು ಸೇರಿಸಿ ಅಥವಾ ನವೀಕರಿಸಿ.',
+  navigateNextStop: 'ಮುಂದಿನ ನಿಲ್ದಾಣಕ್ಕೆ ದಾರಿ ತೋರಿಸಿ',
+  lastAdminProtected: 'ಈ ಸಂಸ್ಥೆಯ ಕೊನೆಯ ಸಕ್ರಿಯ ಅಡ್ಮಿನ್ ಅನ್ನು ತೆಗೆದುಹಾಕಲು ಅಥವಾ ನಿಷ್ಕ್ರಿಯಗೊಳಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ.',
+  adminsSectionTitle: 'ಸಂಸ್ಥೆಯ ಅಡ್ಮಿನ್‌ಗಳು',
+  salesmenSectionTitle: 'ಫೀಲ್ಡ್ ಸೇಲ್ಸ್‌ಮನ್‌ಗಳು',
+  pendingApprovalTab: 'ಅನುಮೋದನೆ ಬಾಕಿ',
+  activeTab: 'ಸಕ್ರಿಯ',
+  suspendedTab: 'ಅಮಾನತು',
+  rejectedTab: 'ತಿರಸ್ಕೃತ',
+  rejectUser: 'ತಿರಸ್ಕರಿಸಿ',
+  reactivateUser: 'ಮರುಸಕ್ರಿಯಗೊಳಿಸಿ',
+  suspendUser: 'ಅಮಾನತುಗೊಳಿಸಿ',
+  searchTeamPlaceholder: 'ಹೆಸರು, ಇಮೇಲ್ ಅಥವಾ ಫೋನ್ ಮೂಲಕ ಹುಡುಕಿ…',
+  assignedRoutesLabel: 'ರೂಟ್‌ಗಳು',
+  unassignedLabel: 'ನಿಯೋಜಿಸಿಲ್ಲ',
+  teamConfirmProceed: 'ಬದಲಾವಣೆ ದೃಢೀಕರಿಸಿ',
+  teamConfirmCancel: 'ರದ್ದುಮಾಡಿ',
+  teamRejectionReasonPlaceholder: 'ತಿರಸ್ಕರಣೆಗೆ ಐಚ್ಛಿಕ ಕಾರಣ',
+  previousPage: 'ಹಿಂದಿನದು',
+  nextPage: 'ಮುಂದಿನದು',
+  navTravelModeTitle: 'Google Maps ಪ್ರಯಾಣ ವಿಧಾನ',
+  navModeDriving: 'ವಾಹನ (Driving)',
+  navModeTwoWheeler: 'ದ್ವಿಚಕ್ರ',
+  navModeWalking: 'ನಡಿಗೆ',
+  accountRejectedTitle: 'ಪ್ರವೇಶ ವಿನಂತಿ ತಿರಸ್ಕೃತವಾಗಿದೆ',
+  accountRejectedDesc:
+    'ಸಂಸ್ಥೆಯ ಅಡ್ಮಿನ್ ಈ ಸೇಲ್ಸ್‌ಮನ್ ಪ್ರವೇಶ ವಿನಂತಿಯನ್ನು ತಿರಸ್ಕರಿಸಿದ್ದಾರೆ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಅಡ್ಮಿನ್ ಅವರನ್ನು ಸಂಪರ್ಕಿಸಿ.',
+  accountSuspendedTitle: 'ಖಾತೆ ಅಮಾನತುಗೊಂಡಿದೆ',
+  accountSuspendedDesc:
+    'ನಿಮ್ಮ ಕರಾವಳಿ ಫೀಲ್ಡ್ ಪ್ರವೇಶವನ್ನು ಅಡ್ಮಿನ್ ಅಮಾನತುಗೊಳಿಸಿದ್ದಾರೆ. ಮರುಸಕ್ರಿಯಗೊಳಿಸಲು ಅಡ್ಮಿನ್ ಅವರನ್ನು ಸಂಪರ್ಕಿಸಿ.',
 };
 
 const hi: Translations = {
@@ -1479,6 +1576,39 @@ const hi: Translations = {
   sheetLoadError: 'Firestore से सभी रिकॉर्ड लोड नहीं हो सके। रीलोड होने तक कुल राशि छिपाई गई है।',
   sheetTruncatedWarning: 'रिकॉर्ड की सुरक्षा सीमा पूरी हो गई। सटीक कुल के लिए तारीख फ़िल्टर सीमित करें।',
   sheetReloadRecords: 'रीलोड करें',
+  exportShopsCsv: 'CSV एक्सपोर्ट',
+  shopsExportedToast: '{count} दुकानें CSV में एक्सपोर्ट की गईं।',
+  navigateGoogleMaps: 'Google Maps से रास्ता देखें',
+  locationUnavailableGps: 'लोकेशन उपलब्ध नहीं है — पहले दुकान की GPS लोकेशन जोड़ें या अपडेट करें।',
+  navigateNextStop: 'अगले स्टॉप के लिए नेविगेट करें',
+  lastAdminProtected: 'इस संगठन के अंतिम सक्रिय एडमिन को हटाया या निष्क्रिय नहीं किया जा सकता।',
+  adminsSectionTitle: 'संगठन के एडमिन',
+  salesmenSectionTitle: 'फ़ील्ड सेल्समैन',
+  pendingApprovalTab: 'मंजूरी लंबित',
+  activeTab: 'सक्रिय',
+  suspendedTab: 'निलंबित',
+  rejectedTab: 'अस्वीकृत',
+  rejectUser: 'अस्वीकार करें',
+  reactivateUser: 'पुनः सक्रिय करें',
+  suspendUser: 'निलंबित करें',
+  searchTeamPlaceholder: 'नाम, ईमेल या फ़ोन से सेल्समैन खोजें…',
+  assignedRoutesLabel: 'रूट',
+  unassignedLabel: 'असाइन नहीं',
+  teamConfirmProceed: 'बदलाव की पुष्टि करें',
+  teamConfirmCancel: 'रद्द करें',
+  teamRejectionReasonPlaceholder: 'अस्वीकृति का वैकल्पिक कारण',
+  previousPage: 'पिछला',
+  nextPage: 'अगला',
+  navTravelModeTitle: 'Google Maps नेविगेशन मोड',
+  navModeDriving: 'ड्राइविंग',
+  navModeTwoWheeler: 'दोपहिया',
+  navModeWalking: 'पैदल',
+  accountRejectedTitle: 'एक्सेस अनुरोध स्वीकृत नहीं हुआ',
+  accountRejectedDesc:
+    'संगठन के एडमिन ने इस सेल्समैन एक्सेस अनुरोध को अस्वीकार कर दिया है। कृपया अपने एडमिन से संपर्क करें।',
+  accountSuspendedTitle: 'खाता निलंबित है',
+  accountSuspendedDesc:
+    'आपका करावली फ़ील्ड एक्सेस फिलहाल एडमिन द्वारा निलंबित है। पुनः सक्रिय करने के लिए एडमिन से संपर्क करें।',
 };
 
 export const TRANSLATIONS: Record<LanguageCode, Translations> = { en, kn, hi };

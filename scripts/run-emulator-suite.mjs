@@ -10,12 +10,14 @@
  * - Full mode runs all isolated verification suites sequentially against `demo-karavali-feild` only:
  *     1. Auth Emulator token & RBAC suite (`tests/emulator/auth.emulator.test.mjs`)
  *     2. Rules Emulator suite (`firestore.rules.test.mjs`)
- *     3. Business Firestore integration/transaction tests (`tests/emulator/firestore.business.integration.test.mjs`)
- *     4. Trusted Server Auth + Firestore Emulator E2E suite (`tests/emulator/trusted.server.e2e.test.mjs`)
- *     5. JSON backup/restore drill (`scripts/backup-restore-drill.mjs`)
- *     6. Native `--export-on-exit` / `--import` 28-collection drill (`scripts/full-emulator-export-import-drill.mjs`)
+ *     3. Multi-Admin, Multi-Salesman & Org Isolation suite (`tests/emulator/multiAdminPhase59.test.mjs`)
+ *     4. Business Firestore integration/transaction tests (`tests/emulator/firestore.business.integration.test.mjs`)
+ *     5. Trusted Server Auth + Firestore Emulator E2E suite (`tests/emulator/trusted.server.e2e.test.mjs`)
+ *     6. JSON backup/restore drill (`scripts/backup-restore-drill.mjs`)
+ *     7. Native `--export-on-exit` 28-collection drill (`scripts/full-emulator-export-import-drill.mjs`)
+ *     8. Native `--import` & verify 28-collection drill (`scripts/full-emulator-export-import-drill.mjs`)
  *
- * Never targets `karavali-feild` or `kinetic-surface-v4flp`.
+ * Never targets `karavali-feild`, `karavali-feild-route`, or `kinetic-surface-v4flp`.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -145,11 +147,12 @@ async function main() {
           projectId: ALLOWED_EMULATOR_PROJECT_ID,
           authEmulatorStandalone: 'AVAILABLE via `node scripts/run-emulator-suite.mjs --auth-only` (does not require Java)',
           rulesEmulator: 'BLOCKED (NO_JAVA — requires JDK 25+)',
+          multiAdminPhase510Emulator: 'BLOCKED (NO_JAVA — requires JDK 25+)',
           businessTransactionEmulator: 'BLOCKED (NO_JAVA — requires JDK 25+)',
           trustedServerFirestoreE2E: 'BLOCKED (NO_JAVA — requires JDK 25+)',
           jsonBackupRestoreDrill: 'BLOCKED (NO_JAVA — requires JDK 25+)',
           nativeExportImport28ColDrill: 'BLOCKED (NO_JAVA — requires JDK 25+)',
-          hint: 'Install Temurin/OpenJDK 25+ locally and re-run `node scripts/run-emulator-suite.mjs`.',
+          hint: 'Install Temurin/OpenJDK 25+ locally (or run GitHub Actions CI) and re-run `node scripts/run-emulator-suite.mjs`.',
         },
         null,
         2,
@@ -191,7 +194,7 @@ async function main() {
     );
 
     runStep(
-      '1/7 Auth Emulator Token Verification & Express API Suite',
+      '1/9 Auth Emulator Token Verification & Express API Suite',
       'npx',
       [
         'firebase', 'emulators:exec',
@@ -204,7 +207,7 @@ async function main() {
     );
 
     runStep(
-      '2/7 Rules Emulator Suite',
+      '2/9 Rules Emulator Suite',
       'npx',
       [
         'firebase', 'emulators:exec',
@@ -217,7 +220,20 @@ async function main() {
     );
 
     runStep(
-      '3/7 Business Firestore Integration & Transaction Suite',
+      '3/9 Multi-Admin, Multi-Salesman & Org Isolation Emulator Suite',
+      'npx',
+      [
+        'firebase', 'emulators:exec',
+        '--config', tmpConfig,
+        '--only', 'firestore',
+        '--project', ALLOWED_EMULATOR_PROJECT_ID,
+        'node scripts/check-emulator-env.mjs && node --test tests/emulator/multiAdminPhase59.test.mjs',
+      ],
+      baseEnv,
+    );
+
+    runStep(
+      '4/9 Business Firestore Integration & Transaction Suite',
       'npx',
       [
         'firebase', 'emulators:exec',
@@ -230,7 +246,7 @@ async function main() {
     );
 
     runStep(
-      '4/7 Trusted Server Auth + Firestore Emulator E2E Suite',
+      '5/9 Trusted Server Auth + Firestore Emulator E2E Suite',
       'npx',
       [
         'firebase', 'emulators:exec',
@@ -246,7 +262,23 @@ async function main() {
     );
 
     runStep(
-      '5/7 JSON Backup/Restore Drill (18 Business Collections)',
+      '6/9 Phase 5.12.2 Real Firestore Transactions, Concurrency & Idempotency Suite',
+      'npx',
+      [
+        'firebase', 'emulators:exec',
+        '--config', tmpConfig,
+        '--only', 'auth,firestore',
+        '--project', ALLOWED_EMULATOR_PROJECT_ID,
+        'node scripts/check-emulator-env.mjs && npx tsx --test tests/emulator/phase5122.firestore.integration.test.mjs',
+      ],
+      {
+        ...baseEnv,
+        KARAVALI_TRUSTED_POST_MODE: 'emulator',
+      },
+    );
+
+    runStep(
+      '7/9 JSON Backup/Restore Drill (18 Business Collections)',
       'npx',
       [
         'firebase', 'emulators:exec',
@@ -259,7 +291,7 @@ async function main() {
     );
 
     runStep(
-      '6/7 Native Export Drill (All 28 Collections)',
+      '8/9 Native Export Drill (All 28 Collections)',
       'npx',
       [
         'firebase', 'emulators:exec',
@@ -273,7 +305,7 @@ async function main() {
     );
 
     runStep(
-      '7/7 Native Import & Verify Drill (All 28 Collections)',
+      '9/9 Native Import & Verify Drill (All 28 Collections)',
       'npx',
       [
         'firebase', 'emulators:exec',

@@ -21,6 +21,8 @@ import {
   isRouteScheduledOnDate,
 } from '../utils/routes';
 import { formatINR } from '../utils/sales';
+import { isShopActiveForDisplay } from '../utils/organization';
+import { GoogleMapsNavButton } from './GoogleMapsNavButton';
 import { RouteFormModal } from './RouteFormModal';
 
 interface RoutesAdminViewProps {
@@ -59,7 +61,7 @@ export function RoutesAdminView({
   const [salesmanFilter, setSalesmanFilter] = useState('all');
   const [flaggedOnly, setFlaggedOnly] = useState(false);
 
-  const approvedShops = useMemo(() => shops.filter((s) => s.status === 'approved'), [shops]);
+  const approvedShops = useMemo(() => shops.filter((s) => isShopActiveForDisplay(s)), [shops]);
   const shopById = useMemo(() => getShopByIdMap(shops), [shops]);
 
   const repeatLabel = (repeat: RoutePlan['repeat']) => {
@@ -216,7 +218,7 @@ export function RoutesAdminView({
                   key={route.id}
                   className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                 >
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 space-y-2 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-base font-bold text-ink">{route.name}</h2>
                       <span className="text-xs font-semibold text-brand">
@@ -240,6 +242,27 @@ export function RoutesAdminView({
                       <span aria-hidden="true">·</span>
                       <span className="font-mono">{route.startDate}</span>
                     </div>
+                    {routeShops.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {routeShops.slice(0, 4).map((shop, idx) => (
+                          <div
+                            key={shop.id}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2 py-1 text-xs"
+                          >
+                            <span className="font-semibold text-ink truncate max-w-[140px]">
+                              {idx + 1}. {shop.shopName}
+                            </span>
+                            <GoogleMapsNavButton
+                              coordinates={{ lat: shop.lat, lng: shop.lng }}
+                              shopName={shop.shopName}
+                              label={t.navigateGoogleMaps}
+                              unavailableMessage={t.locationUnavailableGps}
+                              compact
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
@@ -417,7 +440,23 @@ export function RoutesAdminView({
                         </div>
                       </div>
 
-                      <div className={`text-xs font-bold ${statusColor}`}>{statusLabel}</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <GoogleMapsNavButton
+                          coordinates={
+                            shopById[row.shopId]
+                              ? { lat: shopById[row.shopId]!.lat, lng: shopById[row.shopId]!.lng }
+                              : v
+                                ? { lat: v.shopLat, lng: v.shopLng }
+                                : null
+                          }
+                          shopName={row.shopName}
+                          label={t.navigateGoogleMaps}
+                          unavailableMessage={t.locationUnavailableGps}
+                          compact
+                          showUnavailableHint
+                        />
+                        <div className={`text-xs font-bold ${statusColor}`}>{statusLabel}</div>
+                      </div>
                     </div>
 
                     {v && (

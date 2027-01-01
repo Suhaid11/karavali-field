@@ -1,0 +1,1237 @@
+**This works.** You can keep OpenStreetMap for displaying locations and collecting coordinates, then use Google Maps exclusively for turn-by-turn navigation. You can also give every Admin the same full administrative permissions across their organisation.
+
+I recommend making both changes part of **Phase 5.12 — Google Maps Navigation & Full Multi-Admin Operational Parity**.
+
+## **1. Google Maps navigation using existing coordinates**
+
+You do not need to replace MapLibre, OpenStreetMap or your current GPS functionality.
+
+## **How navigation will work**
+
+[What kind of map is used by organic maps? - General talk - OpenStreetMap Community Forum](https://images.openai.com/static-rsc-4/cvhGDhASU6p4SUDjDZW3I-ZVxwl_xv8G4pCA8Nq7O1LOXH_GOJEos5yOiFiOcOwLmEqlkBmPiCRZL3i1UOrzs9VgZypyRSPtaWzt-qAl4bx16rHZQT28hSAtZY9CxWQYBPLhMNrNHQeXBNFLn3HmyXGqhLR-UXbWfi-oT_7bk8I?purpose=inline)
+
+**Karavali Field**
+
+Displays shops, route stops, GPS positions and saved coordinates using OpenStreetMap.
+
+Existing coordinates reused
+
+[Google Maps soon will add traffic lights, stop signs, and other new features - PhoneArena](https://images.openai.com/static-rsc-4/tAJaBjEalCOKNBKf2jRaKL3xyMmoVBKG7DfhUzhweEdnQIgclFizJpIMzffbegi9SjnFLkbWh2uMFgIrpNN7uymccHsdEL8MliMOSi0MOCnjpeXNI_VnT25hzvC7FICsRhh5-V0qBzfuOvr7kYQRRD06oFV3M7OZKc43Mr0ljb8?purpose=inline)
+
+**Google Maps**
+
+Opens the selected shop's exact destination and provides directions and navigation.
+
+### **Are the coordinates the same?**
+
+Yes, provided both systems use the same geographic reference system. OpenStreetMap uses WGS84 coordinates, which are also used by standard GPS and GeoJSON.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://wiki.openstreetmap.org\&sz=32)
+
+OpenStreetMap Wiki+1
+
+
+
+There is one important technical detail:
+
+| System                     | Coordinate order    |
+| -------------------------- | ------------------- |
+| GeoJSON / MapLibre         | Longitude, Latitude |
+| Google Maps navigation URL | Latitude, Longitude |
+
+This difference must be handled correctly. Otherwise, navigation may open at the wrong location.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://datatracker.ietf.org\&sz=32)
+
+The GeoJSON Format+1
+
+
+
+### **Example**
+
+Suppose a shop has:
+
+```json
+{
+  "latitude": 13.3409,
+  "longitude": 74.7421
+}
+```
+
+Karavali Field can construct this Google Maps URL:
+
+```plaintext
+https://www.google.com/maps/dir/?api=1&destination=13.3409%2C74.7421&travelmode=driving&dir_action=navigate
+```
+
+The user's current location can be used as the starting point by omitting the origin parameter. Google Maps can open in the app or in a browser, depending on the device.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://developers.google.com\&sz=32)
+
+developers.google.com+1
+
+
+
+No Google Maps API key required
+
+Google's Maps URLs are free to construct and open. You do not need the Maps SDK, Places API or a Google Maps Platform billing setup for this particular feature.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://developers.google.com\&sz=32)
+
+developers.google.com+1
+
+
+
+**Where I would put the Navigate button:**
+
+- Shop details.
+- Shop map popup.
+- Today's Route.
+- Individual route stops.
+- Shop directory cards.
+
+Use a clear **Navigate with Google Maps** action. The application retains the coordinates; Google Maps calculates the road route externally.
+
+One limitation: a saved GPS coordinate identifies a point, not necessarily the precise shop entrance. Google Maps may route to the nearest accessible road. The salesman should still be able to see the original pin in Karavali Field.
+
+## **2. Multiple Admins with full equal permissions**
+
+I would change the permissions model to this:
+
+## **One organisation, equal Admins**
+
+**Karavali Field — Organisation**
+
+org_karavali_default
+
+**Admin A**
+
+Full Admin
+
+**Admin B**
+
+Full Admin
+
+**Both Admins receive the same permissions:**
+
+- All organisation shops and routes.
+- All Salesmen and team management.
+- All products, warehouses and stock visibility.
+- All invoices, purchases and payment records.
+- All organisation reports and dashboards.
+- Business settings and master data.
+- Shop creation, editing and deactivation.
+- Route assignment and management.
+- Admin provisioning and team management.
+
+I recommend no hidden primary-Admin restriction in ordinary business operations. The person who originally created the organisation should not be the only person who can view or manage its data.
+
+`createdByUid` should be used for audit history, not as a restriction on what another Admin can see.
+
+There should still be safeguards against accidental lockout: no account may remove or deactivate the last active Admin, and administrative changes must be audited.
+
+Salesmen retain their existing restrictions. Full Admin access means full access within the same organisation, not access to another distributor's organisation.
+
+**One important distinction:** Admins can have equal permission to operate the Business Suite, but live financial posting must remain disabled until the trusted production backend and accounting release gates are approved. Your Phase 5.11 report explicitly confirms that this has not yet been enabled.&#x20;
+
+Pasted markdown (2)(20261231-095538).md
+
+
+
+Also, Firebase custom claims must be set server-side and refreshed on the client. The official Firebase documentation confirms that `setCustomUserClaims()` replaces the claims object and that `getIdToken(true)` forces a refresh.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+1
+
+
+
+# **3. Next phase prompt**
+
+Phase 5.11 has already completed substantial local work, including the 22-index audit and 139 passing unit tests. But its real Firestore Emulator execution, live Admin provisioning, deployment and physical-device verification remain pending.&#x20;
+
+Pasted markdown (2)(20261231-095538).md
+
+Pasted markdown (2)(20261231-095538).md
+
+
+
+The next prompt therefore combines Google Maps navigation, complete Admin parity and the outstanding multi-device rollout.
+
+
+
+# KARAVALI FIELD — PHASE 5.12
+
+## GOOGLE MAPS NAVIGATION INTEGRATION, FULL MULTI-ADMIN OPERATIONAL PARITY & LIVE MULTI-DEVICE CERTIFICATION
+
+You are continuing development of the existing Karavali Field application.
+
+The Phase 5.11 local engineering work is substantially complete.
+
+Phase 5.11 delivered:
+
+- Audited 22 Firestore composite indexes.
+- Removed six redundant single-field + **name** composite definitions.
+- Removed four unused Firestore Rules helper functions.
+- Updated multi-Admin and multi-Salesman organisation access.
+- Updated shop creation to immediate active status.
+- Added live migration and provisioning tools.
+- Added project inventory and deployment runbooks.
+- Reached 139/139 passing unit tests.
+- Passed Auth Emulator and Playwright E2E tests.
+
+However, several operational gates remain outstanding:
+
+- Full Firestore Emulator execution requires JDK 25+.
+- Live Firebase project inventory has not run.
+- Production backup has not been verified.
+- Organisation migration has not been executed.
+- Real Admin provisioning has not been executed.
+- Firestore rules and indexes have not been deployed.
+- Live cross-device Admin and Salesman testing has not been completed.
+
+Phase 5.12 must implement the two requested product changes while addressing the remaining deployment and verification gaps.
+
+This is an existing application extension and controlled rollout, not an architecture rewrite.
+
+---
+
+# PART 1 — PRESERVE THE EXISTING KARAVALI FIELD ARCHITECTURE
+
+Preserve:
+
+- React 19.
+- TypeScript.
+- Vite 8.
+- Express.
+- Firebase Authentication.
+- Cloud Firestore.
+- Firebase Admin SDK.
+- MapLibre GL JS.
+- OpenFreeMap.
+- OpenStreetMap.
+- Apache ECharts.
+- xlsx.
+- PWA.
+- English, Kannada and Hindi translations.
+- Existing custom offline queue v2.
+- Existing PreviewBusinessRepository.
+- Existing FirestoreBusinessRepository.
+- Existing BusinessRepository abstraction.
+- Existing accounting and inventory engines.
+- Existing trusted posting boundary.
+
+Do not introduce:
+
+- A second mapping application.
+- A Google Maps embedded map.
+- Google Maps JavaScript API.
+- Google Maps SDK dependencies.
+- Places API.
+- Paid route APIs.
+- A second backend.
+- Supabase.
+- PostgreSQL.
+- ERPNext.
+- Frappe.
+- A duplicate inventory ledger.
+
+Use Google Maps URLs only for external navigation.
+
+Preserve all `beatadda_*` keys, all 16 `beatadda_preview_biz_*` keys and `karavali_biz_env_mode`.
+
+Do not remove existing functionality to implement the two changes.
+
+# PART 2 — PROJECT AND ENVIRONMENT SAFETY
+
+Keep the following project boundaries:
+
+| Project               | Role                      | Policy                         |
+| --------------------- | ------------------------- | ------------------------------ |
+| demo-karavali-feild   | Local Emulator and CI     | Testing only                   |
+| karavali-feild-route  | Intended live application | Owner-approved operations only |
+| karavali-feild        | Previous project          | Read-only inventory            |
+| kinetic-surface-v4flp | Forbidden                 | Never use                      |
+
+Primary hostname:
+
+`karavali-field-route.ai.studio`
+
+Browser Firebase project:
+
+`karavali-feild-route`
+
+Local Emulator:
+
+`demo-karavali-feild`
+
+Keep:
+
+```
+KARAVALI_EMULATOR_PROJECT_ID=demo-karavali-feild
+EMO_PROJECT_ID=demo-karavali-feild
+KARAVALI_TRUSTED_POST_MODE=live_disabled
+```
+
+Do not change the Emulator project to a live project.
+
+Do not use the previous project for writes.
+
+Do not enable live financial posting during this phase.
+
+No deployment, migration, Admin provisioning, rule publication or index deployment may occur automatically without the appropriate owner approval.
+
+# PART 3 — WORKSTREAM A: GOOGLE MAPS EXTERNAL NAVIGATION
+
+## A1. Navigation architecture
+
+Keep MapLibre and OpenStreetMap as the primary in-app mapping system.
+
+Continue using them for:
+
+- Shop location display.
+- Shop creation and GPS capture.
+- Route planning.
+- Route stops.
+- Shop markers.
+- Current position.
+- Map interaction.
+- Existing offline map-related functionality.
+- Coordinates stored in Firestore.
+
+Google Maps must be used only after a user deliberately requests navigation.
+
+Expected workflow:
+
+1. User opens Karavali Field.
+2. User opens a shop, route stop or shop map marker.
+3. User sees the saved coordinates.
+4. User taps Navigate with Google Maps.
+5. Karavali Field constructs a Google Maps Directions URL.
+6. Google Maps opens with the destination coordinates.
+7. Google Maps handles directions and turn-by-turn navigation.
+
+The navigation handoff must not require fetching a second set of shop coordinates.
+
+Do not store duplicate coordinates for Google Maps.
+
+Do not geocode a known GPS point again.
+
+Do not replace the original shop coordinates with a Google Maps result.
+
+## A2. Coordinate standards and order
+
+The current application uses geographic GPS coordinates.
+
+Preserve the existing coordinate schema.
+
+Support the existing representations:
+
+- Separate latitude and longitude properties.
+- Firestore GeoPoint, where already used.
+- Existing MapLibre/GeoJSON coordinates.
+
+Understand the difference:
+
+GeoJSON/MapLibre:
+
+`[longitude, latitude]`
+
+Google Maps URL:
+
+`latitude,longitude`
+
+This conversion must be implemented in one shared, tested utility.
+
+For a GeoJSON coordinate:
+
+```
+const [longitude, latitude] = geometry.coordinates;
+```
+
+For a Firestore GeoPoint:
+
+```
+const latitude = geoPoint.latitude;
+const longitude = geoPoint.longitude;
+```
+
+Never assume a GeoJSON pair uses latitude first.
+
+Do not change coordinate order in the database.
+
+Do not silently swap values when input is invalid.
+
+Validate:
+
+- Latitude is finite and within -90 to 90.
+- Longitude is finite and within -180 to 180.
+- Coordinates are not null or missing.
+- Coordinate precision is preserved.
+- Destination is not the invalid default coordinate 0,0 unless deliberately selected.
+
+## A3. Implement a shared navigation helper
+
+Create a well-tested utility, for example:
+
+`src/utils/googleMapsNavigation.ts`
+
+Provide a function conceptually similar to:
+
+```
+type Coordinates = {
+  latitude: number;
+  longitude: number;
+};
+
+type NavigationOptions = {
+  travelMode?: "driving" | "walking" | "bicycling" | "two-wheeler";
+};
+
+export function buildGoogleMapsDirectionsUrl(
+  coordinates: Coordinates,
+  options: NavigationOptions = {}
+): string {
+  const { latitude, longitude } = coordinates;
+
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    latitude < -90 ||
+    latitude > 90 ||
+    longitude < -180 ||
+    longitude > 180
+  ) {
+    throw new Error("INVALID_DESTINATION_COORDINATES");
+  }
+
+  const params = new URLSearchParams({
+    api: "1",
+    destination: `${latitude},${longitude}`,
+    travelmode: options.travelMode ?? "driving",
+    dir_action: "navigate"
+  });
+
+  return `https://www.google.com/maps/dir/?${params.toString()}`;
+}
+```
+
+Adapt this to the actual codebase and current TypeScript conventions.
+
+Do not blindly paste the example.
+
+The important requirement is that the destination remains exactly the saved GPS point, converted into the correct parameter order.
+
+## A4. Navigation URL behaviour
+
+Use the official Google Maps URL structure.
+
+Basic URL:
+
+```
+https://www.google.com/maps/dir/?api=1&destination=13.3409%2C74.7421&travelmode=driving&dir_action=navigate
+```
+
+Requirements:
+
+- `api=1` must be present.
+- Destination must be latitude,longitude.
+- `travelmode=driving` is the default.
+- `dir_action=navigate` requests turn-by-turn navigation.
+- Omit origin by default so Google Maps uses the user's current location when available.
+- Do not embed Google API keys in URLs.
+- Do not introduce a paid Google Maps dependency.
+
+If the user denies location permission or GPS is unavailable, Google Maps should still open the destination and let the user choose an origin.
+
+Do not prevent navigation solely because the app cannot read the user's current GPS position.
+
+## A5. Where to add navigation actions
+
+Add a clear action labelled:
+
+`Navigate with Google Maps`
+
+Implement it in:
+
+1. Shop details.
+2. Shop directory card or row.
+3. Shop map popup.
+4. Today's Route stop.
+5. Route stop details.
+6. Any existing shop visit screen where the selected shop's coordinates are available.
+
+The navigation action should be easy to tap on mobile.
+
+Add an accessible Google Maps navigation icon.
+
+Do not use a Google logo without following applicable trademark and attribution guidance.
+
+For every action:
+
+- Use the shared URL helper.
+- Open the external URL through a user-initiated action.
+- Use safe external-link handling.
+- Never interpolate raw unvalidated text into a URL.
+- Avoid popup blockers.
+- Handle missing coordinates with a clear disabled state.
+
+When coordinates are missing, show:
+
+`Location unavailable — add or update the shop's GPS position first.`
+
+Do not silently navigate to an unrelated address.
+
+## A6. Mobile and PWA compatibility
+
+Test:
+
+- Android Chrome.
+- Android installed PWA.
+- iOS Safari.
+- iOS installed web app, where supported.
+- Desktop browser.
+
+The universal HTTPS Maps URL should launch Google Maps when available or open a browser fallback.
+
+Do not require users to install another application to use the fallback.
+
+Do not implement platform-specific URI schemes unless a demonstrated issue makes them necessary.
+
+## A7. Route behaviour
+
+The first implementation must support reliable navigation to each individual route stop.
+
+Add an optional:
+
+`Navigate to next stop`
+
+action only if the current route logic can identify the next valid shop reliably.
+
+Do not send the entire route's stops as an unlimited Google Maps waypoint list.
+
+Google Maps waypoint support has platform restrictions. Keep individual stop navigation as the guaranteed baseline.
+
+Do not claim that Google Maps has optimised the distributor's entire visit sequence.
+
+Karavali Field's existing route planner remains responsible for business stop order.
+
+Google Maps handles the driving route to the selected stop.
+
+## A8. No accidental external mapping costs
+
+Use Google Maps URLs only.
+
+Do not enable:
+
+- Directions API.
+- Routes API.
+- Roads API.
+- Distance Matrix API.
+- Places API.
+- Google Maps JavaScript API.
+- Google Maps Android/iOS SDK.
+
+These are not needed for this navigation handoff.
+
+Document clearly that this feature launches an external navigation service; it does not return route or ETA data into Karavali Field.
+
+Create:
+
+`docs/architecture/GOOGLE_MAPS_NAVIGATION.md`
+
+Document URL construction, coordinate ordering, limitations, testing and external navigation behaviour.
+
+# PART 4 — WORKSTREAM B: FULL MULTI-ADMIN ORGANISATION PARITY
+
+The user requires multiple Admins.
+
+When the organisation grants Admin access to another user, that user must have the same operational authority as the existing Admins.
+
+There must not be a hidden special first-Admin account that alone can view or manage business data.
+
+There must not be a distinction between "owner" and "regular admin" for ordinary distributor operations unless the existing code has a mandatory security reason that is explicitly documented.
+
+## B1. Equal Admin permissions
+
+All active Admins with the same organizationId must have the same functional Admin permissions.
+
+Both Admin A and Admin B must see and manage:
+
+### Field Operations
+
+- All organisation shops.
+- All shop photographs and relevant shop history.
+- All routes.
+- All route assignments.
+- All visits.
+- All Salesmen.
+- All sale entries.
+- Daily closeouts and relevant reporting.
+- All shared organisation operational information.
+
+### Master data
+
+- Products.
+- Customers and parties.
+- Suppliers.
+- Warehouses.
+- Business settings.
+- Organisation profile.
+- Shop directory.
+- Route management.
+
+### Inventory
+
+- Central warehouse stock.
+- Salesman warehouse stock.
+- Stock allocation.
+- Stock returns.
+- Stock adjustments.
+- Stock transfer history.
+- Relevant stock valuation and inventory reports.
+
+### Business Suite
+
+- Sales documents.
+- Purchase documents.
+- Quotations and estimates.
+- Invoices.
+- Payments.
+- Expenses.
+- Cash and bank accounts.
+- Cash and bank transfers.
+- Accounting reports.
+- General ledger.
+- Trial balance.
+- Profit and loss.
+- Balance sheet.
+- Cash flow.
+- GST preparation.
+- Business analytics.
+
+### Administration
+
+- Create and edit Salesmen.
+- Assign routes.
+- Manage shared shops.
+- Manage products and warehouses.
+- Manage permitted business settings.
+- Provision additional Admins.
+- Revoke Admin access from other users in the same organisation.
+- Access System Diagnostics.
+- View organisation-level audit history.
+
+The Admin capabilities must not depend on:
+
+- UID equality with the first Admin.
+- Email address equality.
+- Which Admin created a document.
+- A hidden ownerUid check.
+- The current device.
+- The user who originally created the Firebase project.
+
+## B2. Shared organisation records
+
+Use the existing:
+
+`organizationId = org_karavali_default`
+
+unless the real verified deployment uses another canonical organisation.
+
+Every shared organisation record must be accessible to every active Admin in that organisation.
+
+`createdByUid` remains an audit field.
+
+It must not restrict another Admin from reading or managing shared records.
+
+Admin A must see documents created by Admin B and Salesmen.
+
+Admin B must see documents created by Admin A and Salesmen.
+
+No manual sharing or document duplication is permitted.
+
+## B3. Team and Admin provisioning
+
+The Team Management UI must clearly support assigning the Admin role to another existing user.
+
+The process must:
+
+1. Authenticate the current Admin.
+2. Verify active Admin status.
+3. Verify organisation membership.
+4. Verify target Firebase Auth identity.
+5. Assign role `admin`.
+6. Set correct organizationId.
+7. Update `users/{uid}`.
+8. Update `admins/{uid}`.
+9. Preserve unrelated profile fields.
+10. Preserve unrelated Firebase custom claims.
+11. Force the target account to refresh its ID token.
+12. Verify all three authoritative layers.
+13. Record an audit event.
+
+Firebase custom claims must be modified through the server-side Admin SDK or the existing audited owner-authorised provisioning tool.
+
+Remember: Firebase `setCustomUserClaims()` replaces the custom-claims object. Merge permitted new claims with existing valid claims instead of unintentionally overwriting them.
+
+Do not expose a public unauthenticated Admin bootstrap endpoint.
+
+Any active same-organisation Admin should be able to promote an existing eligible team member.
+
+Any active same-organisation Admin should be able to manage team membership and revoke another Admin's access.
+
+## B4. Anti-lockout safeguards
+
+All Admins are operationally equal.
+
+However, protect the system against accidental loss of every Admin.
+
+Requirements:
+
+- No self-escalation.
+- Role changes require an authenticated authorised Admin.
+- Every change must be audited.
+- No operation can leave the organisation with zero active Admins.
+- Prevent accidental self-deactivation when it would remove the last Admin.
+- Allow another authorised Admin to restore or modify a disabled account where policy permits.
+- No hidden UID-based permanent owner privilege.
+
+These are operational safety controls, not a second Admin tier.
+
+## B5. Firestore access model
+
+Inspect and maintain organisation-scoped rules.
+
+Every Admin can read all appropriate organisation records.
+
+Admin queries must not filter by createdByUid when reading shared organisation data.
+
+Every Admin query must still include the required organizationId constraint.
+
+Remember:
+
+Firestore Rules are not filters. Queries must themselves satisfy the rule constraints.
+
+Use:
+
+- Authenticated Firebase UID.
+- Valid Admin claim.
+- Active users/{uid}.
+- Active admins/{uid}.
+- Matching organizationId.
+- Exact collection access policy.
+
+Preserve direct-write restrictions on authoritative financial and audit ledgers.
+
+The server Admin SDK bypasses Firestore Rules and therefore must independently enforce the same organisation and role checks.
+
+## B6. Full Admin access must be consistent in the interface
+
+Audit all role-based conditional rendering.
+
+Search for:
+
+- `role === 'owner'`
+- `isOwner`
+- `ownerUid`
+- `createdByUid === currentUser.uid`
+- First Admin UID comparisons.
+- Email-specific privileges.
+- Separate feature flags for the original Admin.
+- Admin-only tabs unavailable to newly promoted Admins.
+
+Remove unintended creator/owner-only restrictions.
+
+The same active Admin role should display the same navigation, modules, buttons, dashboards, reporting tools and management actions.
+
+Test the entire interface with two Admin identities.
+
+A second Admin must not see an incomplete menu or blank dashboard.
+
+## B7. Salesman isolation remains unchanged
+
+Do not give Salesmen Admin privileges.
+
+Salesmen continue to see:
+
+- Assigned routes.
+- Permitted route shops.
+- Own van inventory.
+- Own invoices.
+- Own payments/collections.
+- Permitted visit information.
+- Own daily reports.
+
+They must not read:
+
+- Other Salesmen's private van stock.
+- Other Salesmen's invoices or collections.
+- Purchase costs.
+- Gross margins.
+- Company-wide financial ledgers.
+- Other organisations' records.
+
+# PART 5 — WORKSTREAM C: BUSINESS SUITE WRITE BOUNDARY
+
+The user wants Admins to perform all available organisational business operations.
+
+Inspect every Business Suite screen.
+
+Ensure both Admins have the same UI and API operation permissions.
+
+However, maintain the existing live trusted posting safety state:
+
+```
+KARAVALI_TRUSTED_POST_MODE=live_disabled
+```
+
+This phase must not silently activate live financial commits.
+
+The intended distinction is:
+
+- Equal Admin visibility and access.
+- Equal Admin ability to manage permitted master data.
+- Equal Admin ability to access financial reports and authorised views.
+- Financial transaction initiation only where the trusted server is actually enabled and certified.
+- No direct browser writes to immutable financial ledgers.
+
+When live trusted posting is disabled, the application must show the same clear unavailable state to both Admins.
+
+Do not make Admin B see less data or different features merely because the account was created later.
+
+Document the difference between permission parity and backend transaction availability.
+
+# PART 6 — WORKSTREAM D: FIX THE LIVE DATA AND DEPLOYMENT GATES
+
+Phase 5.11 still reports:
+
+- NO_JAVA for Firestore Emulator execution.
+- No authorised ADC for live inventory.
+- No Git repository in the original container.
+- No live production data inventory.
+- No production backup.
+- No Admin provisioning.
+- No Firestore rules/index deployment.
+- No real two-device test.
+
+Recheck those actual conditions.
+
+## D1. Firestore Emulator
+
+Run the full eight-step CI/Emulator suite with JDK 25+.
+
+Use `demo-karavali-feild`.
+
+Do not claim full security certification based only on unit tests or Rules lint.
+
+## D2. Project inventory
+
+Use the existing:
+
+`scripts/inventory-live-projects.mjs`
+
+Compare:
+
+- `karavali-feild`
+- `karavali-feild-route`
+
+Do not write to the old project.
+
+Identify the actual source of business records.
+
+Do not migrate until the source of truth is confirmed.
+
+## D3. Legacy organisation backfill
+
+Use the existing:
+
+`scripts/migrate-org-production.mjs`
+
+Dry-run first.
+
+Do not assign every untagged document to `org_karavali_default` blindly.
+
+Review the five classification categories.
+
+Require owner approval before apply.
+
+Verify results after migration.
+
+## D4. Admin provisioning
+
+Use:
+
+`scripts/provision-live-admins.mjs`
+
+Verify both actual Firebase Auth UIDs in `karavali-feild-route`.
+
+Do not assume UIDs from the previous project are the same.
+
+Dry-run first.
+
+Provision only after owner approval.
+
+Preserve existing claims and profile fields.
+
+Do not enable financial trusted posting to perform user provisioning.
+
+## D5. Rules and indexes
+
+Verify the latest local configuration:
+
+- 22 composite indexes.
+- Empty fieldOverrides unless new requirements emerge.
+- Updated organisation-scoped rules.
+- Multi-salesman route assignments.
+- Shop creation without approval.
+- Admin parity.
+
+Check the exact remote deployed index state.
+
+Do not delete remote indexes without confirming they are redundant.
+
+Deploy indexes first, wait until READY, then deploy rules.
+
+The exact approved project must be:
+
+`karavali-feild-route`
+
+Require owner approval before deployment.
+
+Never execute unrestricted `firebase deploy`.
+
+# PART 7 — WORKSTREAM E: TESTING
+
+## E1. Google Maps navigation tests
+
+Write unit tests for:
+
+- Valid latitude/longitude.
+- Invalid latitude.
+- Invalid longitude.
+- Missing coordinates.
+- Null coordinate.
+- Zero coordinate.
+- GeoJSON `[lng, lat]` conversion.
+- Firestore GeoPoint conversion.
+- Exact destination URL.
+- Correct `api=1`.
+- Correct destination ordering.
+- Correct travel mode.
+- Correct dir_action.
+- No accidental Maps API key.
+- No mutated stored coordinates.
+
+Test with representative GPS coordinates in the Udupi/Manipal area without using actual private customer locations.
+
+## E2. Multi-Admin tests
+
+Create separate synthetic Admins A and B.
+
+Both belong to `org_karavali_default`.
+
+Test that:
+
+1. Admin A creates a shop.
+2. Admin B sees the shop.
+3. Admin B edits the shop.
+4. Admin A sees the update.
+5. Admin B creates a route.
+6. Admin A sees the route.
+7. Admin A creates a product.
+8. Admin B sees the product.
+9. Both Admins can access the same dashboards.
+10. Both Admins see the same reports and module navigation.
+11. Admin B can manage Salesmen created by Admin A.
+12. Admin A can manage Salesmen created by Admin B.
+13. Admin B can promote an eligible user to Admin.
+14. Admin A can verify the newly promoted Admin.
+15. Role changes become effective after token refresh.
+16. Cross-organisation records remain inaccessible.
+17. Salesman cannot self-escalate.
+18. The organisation cannot be left without an active Admin.
+
+## E3. Financial security tests
+
+Verify that:
+
+- Both Admins receive identical permissions for authorised financial screens.
+- Direct client writes to the ten server-only collections remain denied.
+- Unavailable production trusted posting produces the same controlled error for both Admins.
+- No UI silently falls back to direct Firestore financial writes.
+- No financial data leaks across organisations.
+
+## E4. Cross-device tests
+
+Use separate browser contexts and physical devices where available.
+
+At least:
+
+- Admin A device.
+- Admin B device.
+- Salesman device.
+
+Do not reuse localStorage or IndexedDB between synthetic test identities.
+
+Verify actual Firestore server reads.
+
+Do not count Preview mode, local mocks or cached records as live synchronisation.
+
+## E5. Browser tests
+
+Extend existing Playwright tests for:
+
+- Admin A.
+- Admin B.
+- Salesman.
+- Desktop.
+- 390×844 mobile view.
+- Google Maps navigation button.
+- Shop details.
+- Route stop.
+- Missing GPS data.
+- Immediate shop activation.
+- Full Admin menu parity.
+- Admin role changes and token refresh.
+- Permissions failures.
+- Offline behaviour.
+
+Use Emulator data for automated tests.
+
+# PART 8 — WORKSTREAM F: USER EXPERIENCE AND DESIGN
+
+Maintain the existing Karavali Field design system.
+
+Google Maps navigation actions should be visually obvious and mobile friendly.
+
+Suggested action:
+
+- Icon: navigation arrow.
+- Label: Navigate with Google Maps.
+- Placement: shop details and route stop.
+- Colour: use existing button styles.
+- Tap area: suitable for mobile field use.
+
+Do not redesign the whole application.
+
+The Admin experience should feel identical regardless of which Admin account is signed in.
+
+Do not expose a first-Admin badge or hierarchy that makes another full Admin look like a lesser account.
+
+System Diagnostics remains available to every active Admin.
+
+# PART 9 — DOCUMENTATION
+
+Create:
+
+`docs/architecture/GOOGLE_MAPS_NAVIGATION.md`
+
+Explain:
+
+- OSM/MapLibre remains the primary in-app map.
+- Google Maps is an external navigation handoff.
+- WGS84 coordinate usage.
+- GeoJSON versus Google Maps coordinate order.
+- Navigation URL format.
+- Platform behaviour.
+- Limitations.
+- No-API-key approach.
+
+Create:
+
+`docs/architecture/FULL_MULTI_ADMIN_ACCESS.md`
+
+Explain:
+
+- Equal Admin permissions.
+- Organisation-wide shared records.
+- Admin provisioning.
+- Custom claims.
+- User and Admin documents.
+- Token refresh.
+- Team management.
+- Cross-organisation isolation.
+- Salesman access restrictions.
+- Immutable financial posting restrictions.
+
+Create:
+
+`docs/operations/PHASE_5_12_ACCEPTANCE_TEST.md`
+
+Document:
+
+- Two-Admin live verification.
+- Salesman verification.
+- Google Maps navigation verification.
+- Diagnostic results.
+- Rollback and deployment gates.
+
+Update README.
+
+# PART 10 — GITHUB AND RELEASE MANAGEMENT
+
+Inspect existing Git access.
+
+If an intended Git remote exists:
+
+- Check branch.
+- Check uncommitted changes.
+- Run secret scan.
+- Run test suites.
+- Commit the Phase 5.12 changes.
+- Push to the intended branch.
+- Confirm CI completion.
+
+Do not invent a remote URL.
+
+Do not force-push.
+
+Do not modify repository visibility.
+
+If no Git repository is available in the workspace, report the blocker without claiming the push succeeded.
+
+# PART 11 — PRODUCTION SAFETY
+
+Do not enable:
+
+`KARAVALI_TRUSTED_POST_MODE=live`
+
+Do not modify production financial data.
+
+Do not migrate live records without a verified backup and approved dry-run.
+
+Do not deploy rules or indexes without explicit approval.
+
+Do not deploy to the previous project.
+
+Do not use the forbidden project.
+
+Google Maps URL navigation may be implemented and tested independently of the financial posting service.
+
+Admin parity must not bypass the server-side financial posting trust boundary.
+
+# PART 12 — ACCEPTANCE CRITERIA
+
+| Requirement                  | Expected result                     |
+| ---------------------------- | ----------------------------------- |
+| In-app mapping               | Still uses MapLibre + OSM           |
+| GPS coordinates              | Original coordinates preserved      |
+| Google Maps navigation       | Opens exact destination             |
+| Coordinate ordering          | Correct for GeoJSON and Google Maps |
+| API cost                     | No paid Google Maps API dependency  |
+| Shop detail navigation       | Works                               |
+| Route stop navigation        | Works                               |
+| Mobile navigation            | Android and iOS verified            |
+| Admin A and Admin B          | Identical Admin permissions         |
+| Shared organisation data     | Both see the same records           |
+| Shared master data           | Both can manage it                  |
+| Team management              | Both can manage eligible members    |
+| Admin provisioning           | Server-side, secure, audited        |
+| Token refresh                | Verified                            |
+| Cross-organisation isolation | Maintained                          |
+| Salesman boundaries          | Maintained                          |
+| Shop creation                | Immediately active                  |
+| Financial posting            | Remains live_disabled               |
+| Firestore Emulator           | Real execution passed               |
+| Browser E2E                  | Actual tests passed                 |
+| Production rollout           | Owner-approved only                 |
+
+# PART 13 — FINAL REPORT
+
+Create:
+
+`PHASE_5_12_FINAL_REPORT.md`
+
+Include:
+
+1. Executive summary.
+2. Google Maps navigation architecture.
+3. Coordinate representation audit.
+4. Google Maps URL implementation.
+5. Shop and route navigation UI.
+6. Android/iOS/browser test results.
+7. Multi-Admin permission matrix.
+8. Admin provisioning changes.
+9. Organisation query and rule changes.
+10. Cross-organisation security results.
+11. Salesman security results.
+12. Financial posting safety.
+13. Firebase project identity.
+14. Emulator test results.
+15. Live deployment status.
+16. Actual multi-device results.
+17. Files created and modified.
+18. Remaining blockers.
+
+Final project verdict:
+
+- `PHASE 5.12 COMPLETE`
+- `PHASE 5.12 PARTIALLY COMPLETE`
+- `PHASE 5.12 BLOCKED`
+
+Separately report:
+
+`GOOGLE MAPS NAVIGATION: VERIFIED / NOT VERIFIED`
+
+`MULTI-ADMIN OPERATIONAL PARITY: VERIFIED / NOT VERIFIED`
+
+`MULTI-ADMIN LIVE DATA SYNC: VERIFIED / NOT VERIFIED`
+
+`SALESMAN INSTANT SHOP CREATION: VERIFIED / NOT VERIFIED`
+
+`PRODUCTION BUSINESS SUITE FINANCIAL POSTING: DISABLED`
+
+---
+
+# FINAL EXECUTION INSTRUCTION
+
+Start by auditing the exact Phase 5.11 code and current application.
+
+Implement Google Maps navigation using the already stored coordinates.
+
+Do not replace OpenStreetMap.
+
+Make all active Admins in the same organisation genuinely equal in the application, backend permissions, data visibility and team management.
+
+Do not create a hidden owner-only data-access model.
+
+Keep organisation isolation.
+
+Keep Salesman restrictions.
+
+Do not weaken financial security.
+
+Complete the remaining Emulator, deployment and cross-device verification wherever the actual authorised environment permits.
+
+The final outcome must be straightforward:
+
+Admin A and Admin B can both manage the entire distributor organisation and see the same records.
+
+A Salesman can open any permitted shop and launch Google Maps to navigate to its existing GPS coordinates.
+
+No duplicate mapping service, duplicate location database or manual data-sharing process is necessary.
+
+## **My final recommendation**
+
+This is a sensible separation of responsibilities:
+
+| Karavali Field            | Google Maps                    |
+| ------------------------- | ------------------------------ |
+| Shop locations            | Road navigation                |
+| GPS capture               | Turn-by-turn directions        |
+| Route and stop management | Driving route to selected stop |
+| Shop map display          | Voice-guided navigation        |
+| Offline business data     | External navigation experience |
+
+It avoids the cost and complexity of integrating a complete Google Maps routing API.
+
+For Admins, the key requirement should be **one organisation, one shared data set, identical Admin permissions**. The original creator of a document should never be the reason another authorised Admin cannot see or manage it.
+
+The Phase 5.11 report still records live data access as unverified, so Phase 5.12 must prove the result on separate devices rather than treating passing local tests as proof of live synchronisation.&#x20;
+
+Pasted markdown (2)(20261231-095538).md
+
+
+
+**Research references:** [Google Maps URLs](https://developers.google.com/maps/documentation/urls/get-started?utm_source=chatgpt.com) · [Google Maps directions and navigation](https://developers.google.com/maps/documentation/urls/guide?utm_source=chatgpt.com) · [OpenStreetMap WGS84](https://wiki.openstreetmap.org/wiki/WGS_84?utm_source=chatgpt.com) · [RFC 7946 GeoJSON coordinate order](https://datatracker.ietf.org/doc/html/rfc7946?utm_source=chatgpt.com) · [Firebase custom claims](https://firebase.google.com/docs/auth/admin/custom-claims?utm_source=chatgpt.com) · [Stack Overflow coordinate-based Google Maps directions](https://stackoverflow.com/questions/76768521/how-to-show-the-route-in-google-maps-of-an-origin-and-destination-through-latitu?utm_source=chatgpt.com).

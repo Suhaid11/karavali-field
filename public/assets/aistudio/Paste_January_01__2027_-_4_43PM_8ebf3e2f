@@ -1,0 +1,1009 @@
+
+
+# KARAVALI FIELD — PHASE 5.12.2
+## Firestore Transaction Integration, Mobile Authentication Acceptance & Controlled Cloud Sync Release
+
+Act as a senior Firebase architect, Firestore transaction engineer, Google Cloud IAM security engineer, React/TypeScript engineer and production reliability specialist.
+
+Continue from the existing Karavali Field codebase and the completed Phase 5.12.1 and latest Persistent Authentication & Trusted Cloud Firestore Synchronisation implementation.
+
+This is the next controlled engineering phase.
+
+**Do not restart the project. Do not rewrite completed features. Do not begin Phase 5.13.**
+
+The previous implementation has introduced persistent Firebase authentication, mobile session recovery, trusted financial posting, stock allocation, offline invoice drafts and cloud-sync status handling.
+
+Your responsibility now is to verify the actual integration, correct remaining issues, test the real Firestore SDK transaction implementation, certify the mobile authentication behaviour and prepare a safe production cutover.
+
+The goal is to move from an implementation that works in local tests to one that has evidence-backed production readiness.
+
+---
+
+# 1. START WITH A FULL SOURCE AND CONFIGURATION AUDIT
+
+Before changing anything, inspect the current repository and the actual latest implementation.
+
+Read the current code rather than relying on previous reports.
+
+Inspect at least:
+
+### Authentication
+
+- `src/firebase.ts`
+- `src/App.tsx`
+- `src/utils/authFlow.ts`
+- `src/utils/authDiagnostics.ts`
+- `src/utils/trustedApiClient.ts`
+- `src/components/SystemDiagnosticsPanel.tsx`
+- All authentication middleware and account-bootstrap functions.
+- `server.ts`
+
+### Trusted posting
+
+- `src/server/firebaseAdmin.ts`
+- `src/server/trustedApp.ts`
+- `src/server/trustedPostingService.ts`
+- All financial posting route handlers.
+- Business repositories.
+- Firestore transaction adapters.
+- Salesman catalog, stock and sales endpoints.
+
+### Salesman application
+
+- `src/components/SalesmanDistributorView.tsx`
+- `src/utils/salesmanCloudSync.ts`
+- Existing offline queue v2.
+- Invoice creation and GST calculation.
+- Payment collection logic.
+- Stock allocation and return logic.
+
+### Security and infrastructure
+
+- `firestore.rules`
+- `firebase.json`
+- `firebase-blueprint.json`
+- Firestore indexes.
+- `.env.example`
+- Cloud Run deployment configuration.
+- Package scripts.
+- Auth Emulator tests.
+- Firestore Rules tests.
+- Unit tests.
+- Browser E2E tests.
+- CI workflows.
+
+Inspect Git status and existing user changes. Preserve all existing work.
+
+Do not overwrite or reset unrelated files.
+
+### Required preliminary report
+
+Before modifying code, document:
+
+1. What is already implemented.
+2. What was actually tested.
+3. What was tested only using mocks or in-memory implementations.
+4. What requires the Firestore Emulator.
+5. What requires a physical mobile device.
+6. What requires production configuration.
+7. Any contradictory environment variables or configuration paths.
+8. The smallest changes required for this phase.
+
+---
+
+# 2. FIX THE ENVIRONMENT VARIABLE CONTRACT
+
+There is a configuration inconsistency between the previous reports.
+
+Phase 5.12.1 describes the user-bootstrap target using:
+
+`KARAVALI_ADMIN_PROJECT_ID`
+
+The latest implementation report describes:
+
+`KARAVALI_USER_BOOTSTRAP_PROJECT_ID`
+
+The trusted-post implementation introduces:
+
+`KARAVALI_TRUSTED_POST_PROJECT_ID`
+
+Do not leave these ambiguous.
+
+Inspect the actual code and establish one explicit configuration contract.
+
+Use these distinct responsibilities where compatible with the current code:
+
+| Variable | Responsibility |
+|---|---|
+| `KARAVALI_USER_BOOTSTRAP_PROJECT_ID` | Target Firebase project for ordinary pending-user registration |
+| `KARAVALI_ADMIN_PROJECT_ID` | Target Firebase project for controlled Admin claim provisioning |
+| `KARAVALI_TRUSTED_POST_PROJECT_ID` | Target Firebase project for trusted financial and stock posting |
+
+The final implementation must consistently use the appropriate variable for each operation.
+
+Update:
+
+- Server environment validation.
+- Configuration documentation.
+- `.env.example`.
+- `/api/health`.
+- `/readyz`.
+- Unit tests.
+- Emulator tests.
+- Release runbook.
+
+If the actual code requires a different arrangement, document the reason and establish a single canonical implementation.
+
+Never allow one setting to accidentally enable an unrelated capability.
+
+Required default safeguards:
+
+```env
+KARAVALI_ADMIN_PROVISIONING_MODE=disabled
+KARAVALI_TRUSTED_POST_MODE=live_disabled
+```
+
+All production target checks must reject:
+
+- `kinetic-surface-v4flp`
+- Previous project `karavali-feild`
+
+The intended live target remains:
+
+`karavali-feild-route`
+
+The emulator remains:
+
+`demo-karavali-feild`
+
+---
+
+# 3. PHYSICAL MOBILE AUTHENTICATION CERTIFICATION
+
+The previous implementation added:
+
+- Explicit `browserLocalPersistence`.
+- A `browserSessionPersistence` fallback.
+- Popup-first sign-in for Safari/iOS.
+- Token refresh retry.
+- `onIdTokenChanged`.
+- Mobile `visibilitychange` and `pageshow` handling.
+- Auth diagnostics.
+
+These are implementation changes, not proof of successful iPhone authentication.
+
+## A. Inspect Firebase persistence
+
+Verify that Firebase authentication persistence is configured and awaited before sign-in.
+
+The application must:
+
+- Preserve a valid authenticated session across normal reloads.
+- Avoid accidental session loss on mobile resume.
+- Prevent multiple auth listeners from competing.
+- Avoid stale state when users switch accounts.
+- Never call sign-out because of a temporary Firestore or backend failure.
+- Keep pending users authenticated.
+- Preserve the intended user state after a temporary API outage.
+
+Do not silently fall back to `inMemoryPersistence`.
+
+If `browserSessionPersistence` is used because durable storage is unavailable, report that honestly. It does not provide the same behaviour as keeping the session across browser restarts.
+
+Do not claim permanent authentication.
+
+## B. Correct cross-origin redirect fallback
+
+The published application is:
+
+`https://karavali-field-route.ai.studio`
+
+The configured Firebase auth domain has previously been:
+
+`karavali-feild-route.firebaseapp.com`
+
+These are different origins.
+
+The previous implementation added a transparent `/__/auth/*` reverse proxy, but the report says it is only ready for the optional same-origin configuration.
+
+Verify:
+
+1. Whether the reverse proxy is actually registered.
+2. Whether all `/__/auth/*` requests are passed through transparently.
+3. Whether GET and POST methods work.
+4. Whether request paths and query strings are preserved.
+5. Whether responses and required headers are preserved.
+6. Whether the upstream Firebase auth helper returns valid responses.
+7. Whether the production OAuth redirect configuration supports the published hostname.
+
+**Do not automatically fall back to a cross-origin redirect on Safari or iOS when that redirect setup has not been certified.**
+
+Use popup authentication where supported, with the popup call initiated directly from the user's click.
+
+For `auth/popup-blocked`:
+
+- If same-origin redirect support is fully configured and verified, use the supported redirect flow.
+- Otherwise, display a clear recoverable sign-in message.
+- Never send the user into a redirect flow already known to be incompatible with the current deployment.
+
+Do not change `authDomain` without validating the Firebase and Google OAuth configuration.
+
+## C. Prevent refresh and resume races
+
+The current implementation includes forced token refresh on mobile resume.
+
+Verify that:
+
+- Refresh calls are single-flight per UID.
+- Repeated `visibilitychange` events do not trigger an unlimited refresh loop.
+- Account switching cancels stale refresh operations.
+- A token belonging to one UID cannot update another UID's state.
+- `401 AUTH_TOKEN_EXPIRED` triggers at most one safe forced refresh and retry.
+- `403`, `AUTH_TOKEN_REVOKED`, `503` and permission errors are not treated as ordinary expired-token errors.
+- No temporary API failure automatically calls `signOut()`.
+
+## D. Test actual mobile devices
+
+Prepare an acceptance procedure for:
+
+- iPhone Safari, normal browsing mode.
+- iPhone installed web app/PWA mode, where supported.
+- Android Chrome.
+- Desktop Chrome.
+
+A physical iPhone test is required before declaring mobile authentication certified.
+
+The test must include:
+
+1. Sign in with Google.
+2. Close and reopen the application.
+3. Refresh the page.
+4. Switch to another application.
+5. Lock and unlock the phone.
+6. Leave the application in the background.
+7. Return to the application.
+8. Switch between Google accounts.
+9. Explicitly sign out.
+10. Sign in again.
+
+Capture the authentication diagnostics trail for unexpected sign-in state changes.
+
+Do not claim physical testing from Chromium screenshots or responsive viewport simulations.
+
+Official Firebase references:
+
+- https://firebase.google.com/docs/auth/web/auth-state-persistence
+- https://firebase.google.com/docs/auth/web/redirect-best-practices
+
+---
+
+# 4. REAL FIRESTORE EMULATOR INTEGRATION — CRITICAL
+
+The previous cloud-sync tests used:
+
+- An in-memory `TxRunner`.
+- The actual Express HTTP API.
+- Firebase Auth Emulator.
+
+This is useful but insufficient.
+
+The actual production implementation must be tested with the Firestore SDK and Firestore transaction implementation.
+
+Implement a separate integration suite using:
+
+- Firebase Auth Emulator.
+- Cloud Firestore Emulator.
+- The actual `firebase-admin` Firestore client.
+- The real server posting service.
+- The real Firestore transaction adapter.
+- The current application schemas.
+
+Do not replace the existing in-memory tests. Keep them as fast unit tests.
+
+## A. Required integration environment
+
+Use the existing emulator project:
+
+`demo-karavali-feild`
+
+Verify the appropriate emulator endpoints.
+
+Ensure the server uses the Firestore Emulator when explicitly running in test mode.
+
+Fail loudly if emulator mode is expected but the application accidentally connects to the live project.
+
+Never allow an emulator test to silently contact:
+
+`karavali-feild-route`
+
+## B. Test real transaction execution
+
+Exercise the actual transaction implementation for:
+
+- Admin stock allocation.
+- Salesman stock deduction.
+- Multi-line GST invoice posting.
+- Cash payment.
+- UPI/bank payment.
+- Credit payment.
+- Credit-note posting.
+- Unsold stock return.
+- Ledger updates.
+- Payment records.
+- Invoice records.
+- Stock movement records.
+
+Verify the resulting Firestore documents after each transaction.
+
+## C. Test concurrent posting
+
+Test two or more requests attempting to sell stock from the same limited inventory.
+
+Expected behaviour:
+
+- All committed transactions preserve stock consistency.
+- The application never sells more than the available authorised quantity.
+- A failed transaction creates no partial invoice or payment.
+- A failed transaction does not partially deduct stock.
+- Retried Firestore transaction callbacks do not cause external side effects.
+
+Firestore may rerun transaction callbacks after contention.
+
+Therefore:
+
+- Keep transaction callbacks deterministic.
+- Perform all transaction reads before writes.
+- Do not send messages, call external APIs, mutate UI state or create external side effects from inside a retried callback.
+- Generate stable operation IDs outside the retryable transaction function.
+
+## D. Idempotency verification
+
+The existing implementation uses stable idempotency keys.
+
+Verify the actual Firestore persistence of idempotency records.
+
+Required behaviour:
+
+| Condition | Expected result |
+|---|---|
+| Same key, same payload | Return original committed result |
+| Same key, different payload | Reject with clear conflict |
+| Network fails after commit | Safe replay returns original result |
+| Concurrent duplicate submission | Only one financial posting |
+| Client retries after application restart | No duplicate invoice or stock deduction |
+
+The idempotency record must be scoped correctly by organisation, actor and operation.
+
+Store or verify a stable request fingerprint so that a reused key with different financial content cannot incorrectly replay another posting.
+
+Do not rely solely on deterministic document IDs without verifying payload equivalence.
+
+---
+
+# 5. FIRESTORE RULES TESTS MUST FINALLY PASS
+
+The previous reports repeatedly recorded:
+
+`npm run test:rules` — BLOCKED because Java was unavailable.
+
+Close this blocker in this phase.
+
+Inspect the project's exact Firebase CLI, Firestore Emulator and Java toolchain requirements.
+
+Use the existing CI JDK configuration where possible. Do not install unnecessary packages or change unrelated tooling.
+
+Run the complete Firestore Rules suite using the project's pinned supported JDK.
+
+The suite must cover:
+
+- Pending user registration.
+- Existing Admin data access.
+- Existing Salesman access.
+- Cross-organisation isolation.
+- User self-escalation attempts.
+- Client-side financial write rejection.
+- Protected stock writes.
+- Protected accounting writes.
+- Team profile visibility.
+- Multi-Admin organisation visibility.
+- Legacy schema compatibility.
+- Rejected and suspended account access.
+
+The Rules Emulator suite and trusted server endpoint tests must remain separate.
+
+Important:
+
+Firebase Admin SDK server libraries bypass Firestore Security Rules. Server-side role, organisation and account checks must therefore be tested independently.
+
+Do not claim the backend is protected merely because Firestore Rules deny client writes.
+
+Official references:
+
+- https://firebase.google.com/docs/firestore/security/rules-conditions
+- https://firebase.google.com/docs/firestore/security/rules-query
+
+---
+
+# 6. CLOUD RUN SERVICE IDENTITY AND IAM AUDIT
+
+Before enabling live posting, inspect the actual Cloud Run service identity.
+
+Do not assume the suggested IAM roles are all necessary.
+
+The previous report proposed:
+
+- `roles/datastore.user`
+- `roles/firebaseauth.admin`
+
+Audit these carefully.
+
+### Firebase Authentication IAM
+
+The current Google Cloud documentation confirms that:
+
+`roles/firebaseauth.admin`
+
+grants broad read/write access to Firebase Authentication, including user creation and deletion and Auth configuration changes.
+
+Do not give this full role to the ordinary financial-posting service account merely because it verifies Firebase ID tokens.
+
+Inspect every Firebase Admin SDK method used by:
+
+- Ordinary token verification.
+- Revocation checking.
+- Account bootstrap.
+- Custom claim provisioning.
+- User suspension.
+- Admin promotion.
+
+Map each actual operation to the required permissions.
+
+Separate ordinary trusted financial posting from privileged Admin account management.
+
+Admin provisioning must remain disabled in this phase.
+
+Use the narrowest suitable Auth permission model. If a particular operation does not require an IAM grant, do not invent one.
+
+### Firestore IAM
+
+The report also proposes:
+
+`roles/datastore.user`
+
+Google documents this as read/write access to Datastore data, including entity operations.
+
+Do not grant more than the Cloud Run service actually needs.
+
+Investigate whether a custom IAM role with the required supported permissions can safely be used.
+
+If a standard Firestore-compatible role is necessary:
+
+- Document the exact operations requiring it.
+- Use a dedicated user-managed Cloud Run service account.
+- Do not use the default broad service account without justification.
+- Ensure that only the intended service uses the identity.
+- Verify that there are no unrelated Auth or other production privileges attached.
+
+Never use project Owner or Editor as a workaround.
+
+### Application-level security
+
+Because the server's Admin SDK bypasses Firestore Rules, verify all backend checks for:
+
+- UID.
+- Role.
+- Active account.
+- Organisation.
+- Shop ownership/visibility.
+- Salesman route assignment.
+- Stock allocation.
+- Financial posting permissions.
+
+Never trust the browser to supply authoritative roles, organisation IDs or financial values.
+
+Use Google Application Default Credentials on Cloud Run.
+
+Do not place a service-account JSON key or `GOOGLE_APPLICATION_CREDENTIALS` in production environment variables when using Cloud Run service identity.
+
+Official references:
+
+- https://firebase.google.com/docs/firestore/security/rules-conditions
+- https://firebase.google.com/docs/admin/setup
+- https://cloud.google.com/run/docs/configuring/services/service-identity
+- https://cloud.google.com/iam/docs/roles-permissions/firebaseauth
+- https://cloud.google.com/iam/docs/roles-permissions/firestore
+
+---
+
+# 7. VERIFY ALL SALESMAN CLOUD DATA ENDPOINTS
+
+The previous report implemented:
+
+- `/api/business/salesman/catalog`
+- `/api/business/salesman/my-stock`
+- `/api/business/salesman/my-sales`
+- `/api/business/trusted-post/commit`
+
+Inspect the actual implementation of every endpoint.
+
+Verify that the Salesman can retrieve only:
+
+- Their authorised product catalogue.
+- Their allocated stock.
+- Their authorised shop information.
+- Their own sales and collection history.
+- Their own permitted invoice and return records.
+
+Verify that:
+
+- Admins can see the organisation-wide business records.
+- Salesmen cannot retrieve other Salesmen's private data.
+- Salesmen cannot access Admin cost fields.
+- Purchase costs and margins are never exposed through the API.
+- Organisation IDs are always obtained from verified backend identity.
+- Pending, suspended and rejected accounts cannot access operational endpoints.
+
+Check all queries against the existing Firestore indexes.
+
+Do not solve query errors by weakening authorisation checks.
+
+---
+
+# 8. OFFLINE QUEUE V2 — ACCOUNT ISOLATION AND SAFE RETRIES
+
+The implementation uses:
+
+`beatadda_offline_biz_drafts_v2`
+
+Preserve it and inspect its actual implementation.
+
+Do not import old local preview ledger entries into production.
+
+Verify that:
+
+1. Every offline draft is associated with the correct authenticated UID.
+2. Every draft is associated with the correct organisation.
+3. A different user signing into the same device cannot see another user's drafts.
+4. Account switching cannot submit an earlier user's invoice under the new user's identity.
+5. The server independently checks the current authenticated UID and organisation.
+6. The same idempotency key survives retries and application restarts.
+7. A pending or failed invoice is never displayed as officially posted.
+8. Rejected drafts have a clear correction or deletion workflow.
+9. Network reconnection does not enqueue the same invoice multiple times.
+10. Draft state survives a normal browser refresh where supported.
+
+Handle these states distinctly:
+
+- Local Draft.
+- Awaiting Sync.
+- Syncing.
+- Synced.
+- Rejected.
+- Failed — Retry Available.
+
+When the user signs out, protect their pending drafts from other accounts. Do not silently delete financial drafts that may require recovery.
+
+Do not store payment-card credentials, OAuth tokens or other authentication secrets inside the offline queue.
+
+Test the offline queue when an invoice is submitted, the device loses connectivity, the application is closed, the user returns and the same account reconnects.
+
+---
+
+# 9. FIX THE CLOUD SYNC STATUS SEMANTICS
+
+The current implementation uses `/api/health` to determine whether trusted posting is enabled.
+
+Do not treat:
+
+`trustedPostingCommitEnabled === true`
+
+as proof that a specific invoice has synchronised.
+
+The following are different:
+
+- Cloud posting configured.
+- Backend reachable.
+- Firestore dependency healthy.
+- User authorised to post.
+- Invoice successfully committed.
+- Offline draft successfully uploaded.
+
+Implement accurate UI states.
+
+Suggested global status:
+
+- Cloud Posting Disabled.
+- Cloud Posting Available.
+- Cloud Service Unavailable.
+
+Suggested individual invoice status:
+
+- Local Draft.
+- Awaiting Sync.
+- Syncing.
+- Synced.
+- Rejected.
+- Failed.
+
+Only show **Synced** after the server confirms the successful idempotent commit.
+
+A global banner must not claim "Synced with Cloud Firestore" simply because an environment variable is enabled.
+
+If a readiness check is added, make it a safe health check that does not create financial records or modify live data.
+
+Keep `/api/health` free of credentials, sensitive account data and unnecessary internal diagnostics.
+
+The yellow Cloud Sync Notice should disappear only when the status genuinely changes.
+
+Do not hide a failed cloud operation by removing the banner.
+
+---
+
+# 10. CONTROLLED CLOUD POSTING RELEASE PLAN
+
+Do not enable live financial posting automatically.
+
+The previous implementation correctly defaults to:
+
+`KARAVALI_TRUSTED_POST_MODE=live_disabled`
+
+Preserve this default until the actual Firestore integration, IAM and mobile acceptance gates pass.
+
+## Stage A — Emulator certification
+
+Complete:
+
+- Firebase Auth Emulator.
+- Firestore Emulator.
+- Actual Firebase Admin SDK Firestore transaction integration.
+- Firestore Rules suite.
+- Express API tests.
+- Concurrency tests.
+- Idempotency tests.
+- Offline queue tests.
+
+## Stage B — Authentication-only deployment preparation
+
+Prepare a release that includes the authentication and session improvements while keeping:
+
+`KARAVALI_TRUSTED_POST_MODE=live_disabled`
+
+The owner must publish this release before physical device testing can be completed against the actual hostname.
+
+Do not publish automatically.
+
+## Stage C — Physical mobile acceptance
+
+After the owner publishes the authentication-only release, test:
+
+- iPhone Safari.
+- iPhone PWA where applicable.
+- Android Chrome.
+- Desktop Chrome.
+
+Keep live financial posting disabled.
+
+Complete the mobile session acceptance checklist.
+
+## Stage D — Production infrastructure review
+
+Identify the actual Cloud Run:
+
+- Service name.
+- Region.
+- Project.
+- Runtime service account.
+- Existing environment variables.
+- Current deployed revision.
+- Existing IAM bindings.
+- Deployment and rollback method.
+
+Use read-only inspection first.
+
+Do not invent the Cloud Run service name or region.
+
+Verify the actual service identity and target Firestore project.
+
+## Stage E — Controlled production posting activation
+
+Only after all earlier gates pass, prepare the precise owner-approved configuration change.
+
+Required target:
+
+`karavali-feild-route`
+
+Expected configuration for a separately authorised financial cutover:
+
+```env
+KARAVALI_TRUSTED_POST_MODE=live_enabled
+KARAVALI_TRUSTED_POST_PROJECT_ID=karavali-feild-route
+KARAVALI_USER_BOOTSTRAP_PROJECT_ID=karavali-feild-route
+```
+
+Admin provisioning remains:
+
+```env
+KARAVALI_ADMIN_PROVISIONING_MODE=disabled
+```
+
+Do not enable Admin provisioning as part of financial posting activation.
+
+Before preparing an environment update, capture the complete existing Cloud Run environment configuration.
+
+Do not use a destructive replacement command that unintentionally deletes unrelated variables.
+
+If updating Cloud Run variables through the CLI, prefer the appropriate non-destructive update operation and inspect the resulting revision before directing the owner to apply it.
+
+Environment changes create a new Cloud Run revision.
+
+Do not execute the update or deploy without explicit owner approval.
+
+## Stage F — Real-world smoke test
+
+Before writing a test transaction into the real organisation's accounting data, establish an approved test plan.
+
+Prefer an existing isolated staging Firebase project if one is actually available and authorised.
+
+Do not invent a staging project ID.
+
+Do not create fake production invoices, alter real stock balances, or insert dummy financial records into the normal business ledger just to test a banner.
+
+If no isolated staging environment exists, provide a controlled owner-approved production canary plan that identifies:
+
+- The exact test shop.
+- The exact test product.
+- The permitted quantity.
+- The intended invoice amount.
+- The expected GST.
+- The expected stock movement.
+- The reversal or cancellation procedure.
+- The audit and cleanup requirements.
+
+Never perform this production canary without approval.
+
+---
+
+# 11. CLOUD SYNC AND FINANCIAL ACCEPTANCE TESTS
+
+The actual Firestore integration suite must verify the following.
+
+### Stock allocation
+
+1. Admin allocates stock to Salesman.
+2. Firestore records the allocation.
+3. Warehouse quantity decreases.
+4. Salesman van stock increases.
+5. Salesman refreshes.
+6. The allocated stock remains visible.
+
+### Invoice posting
+
+1. Salesman creates an invoice for an authorised shop.
+2. Multiple products and quantities are included.
+3. Server recalculates authoritative prices and tax.
+4. Cash/UPI/Credit amounts are independently validated.
+5. Server verifies stock.
+6. Server commits the invoice transaction.
+7. Corresponding stock movements and ledger entries are written.
+8. Admin sees the same committed result.
+9. Salesman sees the same committed result.
+
+### Retry
+
+1. Submit an invoice.
+2. Simulate a network disconnect immediately after server commit.
+3. Reconnect.
+4. Retry using the original idempotency key.
+5. Verify only one invoice, one payment posting and one stock deduction exist.
+
+### Concurrent stock safety
+
+Submit concurrent invoices against insufficient shared stock.
+
+Confirm there is no overselling and no partial posting.
+
+### Offline mode
+
+1. Disconnect.
+2. Create an invoice draft.
+3. Close and reopen the application.
+4. Reconnect.
+5. Verify safe retry and server-side validation.
+6. Confirm that it becomes synced only after server acknowledgement.
+
+### Permissions
+
+Test:
+
+- Pending Salesman cannot read business records.
+- Suspended Salesman cannot post.
+- Rejected Salesman cannot post.
+- Salesman cannot allocate stock to themselves.
+- Salesman cannot see another Salesman's private records.
+- Salesman cannot access Admin costs.
+- Admin can see organisation-wide records.
+- Cross-organisation access is denied.
+
+---
+
+# 12. PROJECT SAFETY
+
+Preserve the existing Firebase project separation:
+
+| Purpose | Firebase project |
+|---|---|
+| Emulator/CI | `demo-karavali-feild` |
+| Intended live application | `karavali-feild-route` |
+| Previous project | `karavali-feild` — read-only |
+| Forbidden project | `kinetic-surface-v4flp` |
+
+Do not:
+
+- Delete Auth accounts.
+- Delete Firestore collections.
+- Reset databases.
+- Import local preview ledgers into live Firestore.
+- Bulk-change production stock.
+- Modify live accounting data.
+- Deploy Rules.
+- Modify IAM.
+- Change Cloud Run configuration.
+- Enable financial posting.
+- Enable Admin provisioning.
+- Republish the live application.
+
+These operations require a separate explicit owner approval.
+
+Preserve all existing storage keys, accounting schemas, stock schemas and repository abstractions.
+
+Do not add unrelated packages or rewrite the Business Suite.
+
+---
+
+# 13. FINAL TEST COMMANDS
+
+Inspect the actual package scripts before running commands.
+
+At minimum, run the existing equivalents of:
+
+```bash
+npm run lint
+npm run rules:lint
+npm run test:unit
+npm run test:auth-emulator
+npm run test:rules
+npm run test:e2e
+npm run build
+```
+
+Also add and run the real Firestore Emulator integration suite.
+
+Do not report test success based on workflow configuration alone.
+
+If a test cannot run locally, use the existing CI environment with its supported Java and Firebase Emulator versions.
+
+Report the actual CI run identifier and result.
+
+Do not mark the Firestore Rules suite as passed until it has actually executed successfully.
+
+Do not mark Firestore transaction integration as passed if the test only used an in-memory implementation.
+
+---
+
+# 14. REQUIRED FINAL REPORT
+
+Produce a complete Phase 5.12.2 report.
+
+### A. Root-cause and implementation audit
+
+Show what was already correct and what you changed.
+
+### B. Authentication certification
+
+Report separately:
+
+- Desktop Chrome.
+- Android Chrome.
+- iPhone Safari.
+- iPhone PWA.
+- Persistence.
+- Popup behaviour.
+- Redirect behaviour.
+- Account switching.
+- Token refresh.
+- Session recovery.
+
+Use PASS, FAIL, BLOCKED or NOT TESTED.
+
+### C. Firestore integration report
+
+Show the actual Firestore Emulator transaction test results.
+
+Include invoice, stock, payment, ledger, return, concurrency and idempotency outcomes.
+
+### D. Security report
+
+Include:
+
+- Firestore Rules tests.
+- Trusted endpoint permission tests.
+- Organisation isolation.
+- Runtime IAM audit.
+- Service account permissions.
+- Admin cost-field restrictions.
+- Offline queue account isolation.
+
+### E. Configuration audit
+
+Give the canonical environment variable names and actual source-code locations.
+
+Explicitly resolve the previous bootstrap variable inconsistency.
+
+### F. Cloud Sync report
+
+Show the exact status resolver behaviour and prove that the UI never reports a successful sync without a committed server response.
+
+### G. Production readiness matrix
+
+| Gate | Required final status |
+|---|---|
+| Authentication local tests | PASS |
+| Auth Emulator | PASS |
+| Firestore Rules Emulator | PASS |
+| Firestore SDK integration | PASS |
+| Real transaction tests | PASS |
+| Idempotency and concurrency | PASS |
+| Offline queue | PASS |
+| Backend authorisation | PASS |
+| IAM review | PASS |
+| Physical iPhone test | PASS |
+| Physical Android test | PASS or explicitly NOT REQUIRED with justification |
+| Live Google OAuth | PASS |
+| Live Firestore writes | PENDING owner-approved canary |
+| Production financial posting | NOT ENABLED until approved |
+
+### H. Exact owner instructions
+
+Give me a numbered guide showing:
+
+1. Which local tests passed.
+2. Which test failures remain.
+3. How to deploy the authentication-only build after approval.
+4. How to verify iPhone session stability.
+5. Where to inspect Cloud Run service identity.
+6. Which IAM permissions actually need to be approved.
+7. How to verify the Firestore Emulator test suite.
+8. What I must approve before financial posting is enabled.
+9. The precise production smoke-test procedure.
+10. How to roll back to the last known safe revision if the release fails.
+
+### I. Final verdict
+
+Choose exactly one:
+
+- `READY_FOR_OWNER_APPROVED_AUTH_RELEASE`
+- `READY_FOR_OWNER_APPROVED_CLOUD_POSTING_CANARY`
+- `BLOCKED — REQUIRED TESTS OR SECURITY GATES FAILED`
+
+Do not declare production-ready if any mandatory test is still pending.
+
+---
+
+# PHASE COMPLETION CONDITION
+
+Phase 5.12.2 is complete only when the real Firestore SDK transaction implementation, mobile authentication behaviour, authorisation boundaries and offline queue have been verified.
+
+Local Express tests alone are insufficient.
+
+An enabled Cloud Run feature flag alone is insufficient.
+
+A successful login alone is insufficient.
+
+A visible invoice alone is insufficient.
+
+**The required result is a system where authenticated users remain correctly signed in, Salesmen can securely synchronise authorised stock and invoices, Admins see the same committed organisation-wide data, retries never duplicate financial transactions, and cloud-sync status accurately reflects what has actually been committed.**
+
+Begin with the repository and configuration audit. Implement and verify the missing work. Keep all production changes behind the owner-approval gate.
+
+Do not begin Phase 5.13.
+

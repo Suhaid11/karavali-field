@@ -1,0 +1,954 @@
+
+# KARAVALI FIELD — PHASE 5.10
+## CONTROLLED PRODUCTION DATA ALIGNMENT, FIRESTORE CERTIFICATION & MULTI-ADMIN GO-LIVE
+
+You are continuing the existing Karavali Field application.
+
+Phase 5.9 implementation is complete at the code level, but live production multi-admin access has not yet been verified.
+
+This phase must take the application from partially verified implementation to a controlled live multi-user system.
+
+The primary objectives are:
+
+1. Complete actual Firebase Auth + Firestore Emulator certification.
+2. Identify which Firebase project contains the existing business data.
+3. Verify the organisation identifiers and repair legacy data compatibility.
+4. Prepare a safe, auditable organisation migration.
+5. Deploy the correct Firestore rules and composite indexes to the confirmed target project, only after explicit approval.
+6. Provision both real Admin accounts securely.
+7. Publish the updated application.
+8. Verify live cross-device data synchronisation with two Admins and Salesmen.
+9. Confirm the instant active shop creation workflow works on real devices.
+
+Do not introduce unrelated features.
+
+Do not rebuild the application architecture.
+
+Do not enable live financial posting.
+
+---
+
+# PART 1 — NON-NEGOTIABLE PROJECT IDENTITIES
+
+There are four relevant Firebase projects.
+
+| Project ID | Role | Required action |
+|---|---|---|
+| `demo-karavali-feild` | Local Emulator and CI | Only target for automated test writes |
+| `karavali-feild-route` | Intended live application project | Target for controlled go-live after verification |
+| `karavali-feild` | Previous live project | Read-only inventory; never modify |
+| `kinetic-surface-v4flp` | Forbidden project | Never connect, read, write, deploy or test |
+
+Primary published application hostname:
+
+`karavali-field-route.ai.studio`
+
+Firebase Web App project:
+
+`karavali-feild-route`
+
+Firebase Auth domain:
+
+`karavali-feild-route.firebaseapp.com`
+
+The browser application must use the intended project consistently.
+
+The application must not switch between Firebase projects based on:
+
+- Local storage.
+- Query parameters.
+- Current user email.
+- Browser hostname alone.
+- User-selected environment switches.
+
+Keep the existing Emulator variables unchanged:
+
+```env
+KARAVALI_EMULATOR_PROJECT_ID=demo-karavali-feild
+EMO_PROJECT_ID=demo-karavali-feild
+```
+
+Keep:
+
+```env
+KARAVALI_TRUSTED_POST_MODE=live_disabled
+```
+
+for the live deployed backend.
+
+Production trusted financial posting remains disabled.
+
+# PART 2 — VERIFY THE PHASE 5.9 IMPLEMENTATION
+
+Before touching production resources, inspect the actual repository.
+
+Review:
+
+- `src/utils/organization.ts`
+- `src/utils/firestoreDiagnostics.ts`
+- `src/server/adminProvisioningService.ts`
+- `src/server/authMiddleware.ts`
+- `src/server/firebaseAdmin.ts`
+- `src/server/trustedApp.ts`
+- `src/server/salesmanReadService.ts`
+- `src/server/trustedPostingService.ts`
+- `src/components/SystemDiagnosticsPanel.tsx`
+- `src/components/SettingsView.tsx`
+- `src/components/TeamView.tsx`
+- `src/App.tsx`
+- `src/repositories/firestoreBusinessRepository.ts`
+- `src/utils/trustedApiClient.ts`
+- `firestore.rules`
+- `firestore.indexes.json`
+- `scripts/migrate-org-and-shops.mjs`
+- `tests/emulator/multiAdminPhase59.test.mjs`
+- Existing browser E2E suite.
+- CI workflow.
+
+Do not assume the Phase 5.9 report is a perfect representation of the current files.
+
+Verify all implementation details directly.
+
+Create:
+
+`PHASE_5_10_BASELINE_AUDIT.md`
+
+Record:
+
+- Existing Firebase configuration.
+- Current organisation resolution.
+- Current Admin membership policy.
+- Current Salesman route scope.
+- All 28 collection definitions.
+- All relevant Firestore queries.
+- Existing composite indexes.
+- Existing migration script restrictions.
+- Current Git status.
+- Current deployment configuration.
+- Remaining inconsistencies.
+
+Do not discard uncommitted changes.
+
+---
+
+# PART 3 — COMPLETE REAL FIRESTORE EMULATOR CERTIFICATION
+
+Phase 5.9 did not execute the Firestore-dependent multi-admin suite because Java was unavailable.
+
+This must be resolved first.
+
+Use:
+
+- JDK 25 or newer.
+- Node.js 22.
+- Existing Firebase CLI.
+- Existing local Auth and Firestore Emulator infrastructure.
+- Project ID `demo-karavali-feild`.
+
+Prefer a CI environment with JDK 25+ if the local container cannot run the Firestore Emulator.
+
+Do not change the project ID to make the Emulator start.
+
+Do not connect automated test suites to production.
+
+## Required tests
+
+Execute:
+
+1. All existing Phase 5.7 and Phase 5.8 test suites.
+2. All Phase 5.9 multi-admin tests.
+3. Firestore Security Rules Emulator tests.
+4. Business transaction Emulator tests.
+5. Trusted server integration tests.
+6. Backup and restore tests.
+7. Export/import tests.
+8. All unit tests.
+9. All Playwright tests.
+
+## Multi-admin test matrix
+
+Create separate authenticated clients with independent authentication and storage state.
+
+Users:
+
+- Admin A.
+- Admin B.
+- Salesman A.
+- Salesman B.
+- Inactive Admin.
+- Admin from another organisation.
+
+Test:
+
+### Two Admins
+
+1. Admin A creates a shop.
+2. Admin B reads and sees the shop.
+3. Admin B creates a product.
+4. Admin A reads and sees the product.
+5. Admin B creates a route.
+6. Admin A sees the route.
+7. Admin A and Admin B see the same organisation-wide master data.
+
+### Salesmen
+
+1. Salesman A sees assigned routes.
+2. Salesman A creates a shop on an assigned route.
+3. Shop becomes active immediately.
+4. Both Admins can see it.
+5. Salesman A can see it.
+6. Salesman B sees it only if their route permissions allow it.
+7. Salesman A cannot see Salesman B's private stock or invoices.
+
+### Organisation isolation
+
+1. Admin in organisation B cannot see organisation A records.
+2. Salesman cannot change organizationId.
+3. Admin cannot access records belonging to another organisation.
+4. Inactive users cannot read data.
+5. Stale Admin custom claims do not grant access without the authoritative active Admin record.
+
+### Financial security
+
+Confirm that direct client writes remain prohibited on:
+
+- Payments.
+- Journal entries.
+- Stock movements.
+- Stock balances.
+- Sequences.
+- Idempotency records.
+- Business audit logs.
+- Posted financial documents.
+
+The server Admin SDK bypasses Firestore Security Rules. Keep separate tests for client Rules and server authorisation.
+
+Produce an exact test report.
+
+Do not classify mocked or in-memory tests as Emulator tests.
+
+If real Firestore Emulator testing remains blocked, mark the milestone partially complete.
+
+---
+
+# PART 4 — LIVE PROJECT DATA INVENTORY
+
+This is one of the most important workstreams.
+
+The new organisation model uses:
+
+`organizationId = org_karavali_default`
+
+The intended live application project is:
+
+`karavali-feild-route`
+
+However, previous business data may still exist in:
+
+`karavali-feild`
+
+Do not assume the target project contains the records from the previous project.
+
+## 4.1 Read-only inventory
+
+Inspect both projects only through an authorised, read-only administrative context.
+
+Do not perform any live writes.
+
+If no authorised Firebase identity is available, stop and record the exact requirement.
+
+Collect the following information separately for each project:
+
+- Project ID.
+- Firestore database ID.
+- Collection names.
+- Document counts.
+- Existing organization IDs.
+- Documents missing organizationId.
+- Existing Admin UIDs.
+- Existing Salesman UIDs.
+- Existing routes.
+- Existing shops.
+- Existing products.
+- Existing warehouses.
+- Existing visits.
+- Existing sales entries.
+- Business master records.
+- Business financial document counts.
+- Required field coverage.
+- Existing shop statuses.
+- Existing route references.
+- References between users, shops and routes.
+
+Never print personal emails, phone numbers, API keys, ID tokens or private financial records into the audit report.
+
+Only include aggregate counts and sanitised identifiers.
+
+Do not download entire production collections unnecessarily.
+
+Use bounded, paginated queries.
+
+Do not run backups or exports against either live project in this task.
+
+## 4.2 Establish the actual source of truth
+
+Produce a comparison:
+
+| Data category | `karavali-feild` | `karavali-feild-route` | Decision |
+|---|---:|---:|---|
+| Admin users | Count | Count | Pending |
+| Salesmen | Count | Count | Pending |
+| Shops | Count | Count | Pending |
+| Routes | Count | Count | Pending |
+| Products | Count | Count | Pending |
+| Visits | Count | Count | Pending |
+| Sales | Count | Count | Pending |
+| Business master records | Count | Count | Pending |
+
+Determine which project contains the real business dataset.
+
+Do not choose the target solely because the new browser build points there.
+
+Do not delete, merge or overwrite either project.
+
+If business data exists only in `karavali-feild`, prepare a separate project-to-project migration plan.
+
+If data exists in both, identify duplicate and conflicting records before proposing consolidation.
+
+If the target already contains the correct records, proceed with schema validation.
+
+The owner must approve any live data movement.
+
+# PART 5 — VERIFY ALL 28 COLLECTIONS AND ORGANISATION FIELDS
+
+Phase 5.9 describes organisation scoping across 28 collections, but the migration inventory script reports 25 collections.
+
+Resolve this discrepancy explicitly.
+
+Produce the exact list of all 28 collections.
+
+For each collection record:
+
+- Whether it contains organisation-wide data.
+- Whether it contains user-specific data.
+- Whether it contains financial or stock-sensitive data.
+- Whether it requires organizationId.
+- Whether it is server-only.
+- Whether the collection is included in migration inventory.
+- Whether it should be migrated.
+- Its reference dependencies.
+
+Document why each omitted or excluded collection is not part of the 25-collection migration inventory.
+
+Do not assume omitted collections are safe to ignore.
+
+## 5.1 Legacy documents missing organizationId
+
+Critical issue to inspect:
+
+The Phase 5.9 implementation claims that legacy untagged records can remain readable for `org_karavali_default`.
+
+However, normal Firestore queries using:
+
+```ts
+where("organizationId", "==", "org_karavali_default")
+```
+
+cannot return documents that have no organizationId field.
+
+Therefore, rules allowing a legacy document does not make that document appear in an organisation-filtered query.
+
+Audit every affected collection.
+
+Categorise untagged documents:
+
+1. Clearly belong to the default organisation.
+2. Clearly belong to another organisation.
+3. Ownership uncertain.
+4. System-generated or structurally required.
+5. Historical or obsolete.
+
+Do not automatically assign every untagged record to the default organisation.
+
+Only documents that can be safely attributed to the intended organisation should be proposed for backfill.
+
+Uncertain records must be reported separately.
+
+## 5.2 Organisation migration design
+
+Create a safe migration tool supporting:
+
+- Dry-run by default.
+- Explicit project ID.
+- Explicit collection allowlist.
+- Exact document counts.
+- Before-state hashes.
+- Document-level classification.
+- Idempotent organisation tagging.
+- Batched writes with Firestore limits respected.
+- Pagination.
+- Checkpoint/resume.
+- Retry handling.
+- Conflict detection.
+- Verification after writes.
+- Rollback plan.
+
+Migration writes must not occur automatically.
+
+The existing:
+
+`scripts/migrate-org-and-shops.mjs`
+
+is Emulator-only and must stay that way.
+
+Create a separate production migration mechanism if required.
+
+It must default to read-only and require:
+
+`--apply`
+
+plus an exact typed target project confirmation.
+
+Do not provide a generic flag that allows the migration script to operate against arbitrary Firebase projects.
+
+Explicitly allow only `karavali-feild-route` after owner authorisation.
+
+Keep:
+
+- `karavali-feild` read-only.
+- `kinetic-surface-v4flp` blocked.
+- `demo-karavali-feild` isolated.
+
+Do not migrate Auth users' passwords or assume UIDs are identical between projects.
+
+If users must be recreated or mapped between projects, prepare a separate identity migration plan.
+
+---
+
+# PART 6 — AUDIT SHOP AND ROUTE VISIBILITY
+
+Shop approval has been removed.
+
+Preserve this behaviour:
+
+- Admin creates shop: immediately active.
+- Salesman creates shop on assigned route: immediately active.
+- No approval queue.
+- No Pending tab.
+- No Rejected tab.
+- No Approve/Reject buttons.
+
+Before live deployment, audit the exact route permission expression in Firestore Rules.
+
+The Phase 5.9 report describes an assignedSalesmanUids condition equivalent to:
+
+`assignedSalesmanUids == [request.auth.uid]`
+
+Check whether the actual application allows multiple Salesmen on the same route.
+
+If multiple Salesmen can be assigned, an exact single-element array comparison may incorrectly reject a valid route assignment.
+
+Test both:
+
+- Route assigned to one Salesman.
+- Route assigned to multiple Salesmen.
+
+Use the actual intended multi-assignment rule.
+
+A Salesman must not create a shop in an unassigned route.
+
+Admin must be able to add a shop to any active route in the same organisation.
+
+Do not bring back approval workflows.
+
+## Instant shop creation certification
+
+Test on actual independent authenticated clients:
+
+1. Salesman A signs in.
+2. Opens an assigned route.
+3. Creates a shop with GPS.
+4. Shop is stored with `status: active`.
+5. Shop becomes visible immediately.
+6. Admin A sees it.
+7. Admin B sees it.
+8. Salesman A sees it.
+9. Other Salesmen see it only if route permissions allow.
+10. No approval action is required.
+
+Test the duplicate warning and ensure legitimate shops can still be added.
+
+Do not modify existing historical shop statuses in bulk without the approved migration procedure.
+
+---
+
+# PART 7 — SECURELY PROVISION LIVE ADMIN ACCOUNTS
+
+Two real Admin accounts must be configured in `karavali-feild-route`.
+
+The current public provisioning endpoint returns 503 when trusted posting is disabled.
+
+Do not enable the entire trusted financial backend to get around that.
+
+Create a dedicated, narrow, secure production Admin-provisioning procedure.
+
+Preferred approach:
+
+- Firebase Admin SDK.
+- Authorised Google Cloud Application Default Credentials or an approved Cloud Run administrative job.
+- No downloaded service-account JSON.
+- No public unauthenticated provisioning endpoint.
+- Explicit target project check.
+- Exact Firebase Auth UID.
+- Separate user/profile and Admin directory synchronisation.
+- Auditable operation.
+
+## 7.1 Existing Auth user verification
+
+For each target Admin:
+
+1. Confirm the actual Firebase Authentication user exists in `karavali-feild-route`.
+2. Resolve the actual UID from that project.
+3. Confirm the account is not disabled.
+4. Confirm the intended organisation membership.
+5. Generate a dry-run provisioning report.
+
+Do not assume the UID from `karavali-feild` is the same as the UID in `karavali-feild-route`.
+
+Do not create a duplicate Auth account automatically.
+
+Do not invent or hardcode account emails.
+
+Use exact target UIDs or exact confirmed account identifiers supplied by the owner.
+
+## 7.2 Claim assignment
+
+Use the existing role convention:
+
+```json
+{
+  "role": "admin",
+  "organizationId": "org_karavali_default"
+}
+```
+
+Preserve any unrelated valid custom claims when setting the new claims.
+
+Important: Firebase `setCustomUserClaims()` replaces the complete custom-claims object. Read existing claims first and merge the approved values rather than silently deleting existing claims.
+
+Ensure the resulting values agree across:
+
+- Firebase Auth custom claims.
+- `users/{uid}`.
+- `admins/{uid}`.
+
+Require:
+
+- Correct UID.
+- `role: admin`.
+- `active: true`.
+- Correct organizationId.
+
+Do not allow the client to grant itself Admin privileges.
+
+Do not write claims for a different organisation.
+
+## 7.3 Provisioning and audit
+
+The provisioning tool must:
+
+- Be dry-run by default.
+- Accept a limited list of exact UIDs.
+- Permit only the intended project.
+- Print no tokens or secrets.
+- Record safe audit metadata.
+- Avoid changing unrelated profile fields.
+- Verify resulting claims after provisioning.
+- Verify Firestore records after provisioning.
+- Support an idempotent rerun.
+- Produce an explicit result for each user.
+
+Require the owner to approve actual live claim and profile writes.
+
+## 7.4 Refresh both sessions
+
+After successful provisioning:
+
+1. Sign out/in or force-refresh the ID token.
+2. Run `currentUser.getIdToken(true)`.
+3. Reload authoritative profile and role.
+4. Confirm `admins/{uid}` is active.
+5. Confirm `users/{uid}` is active.
+6. Confirm organizationId agrees.
+
+Both Admin accounts must be independently verified.
+
+Do not rely on the local UI role dropdown.
+
+---
+
+# PART 8 — FIRESTORE RULES AND INDEX DEPLOYMENT
+
+Do not deploy until all Emulator tests pass.
+
+Before deployment:
+
+1. Verify the explicit Firebase project target.
+2. Verify `.firebaserc`.
+3. Verify `firebase.json`.
+4. Verify `firestore.rules`.
+5. Verify `firestore.indexes.json`.
+6. Review the currently deployed rules for `karavali-feild-route`.
+7. Export or record the current deployed indexes.
+8. Compare the complete remote and local index definitions.
+9. Check for unintended index removals.
+10. Save a versioned pre-deployment snapshot and SHA-256 hashes.
+11. Confirm the live schema is compatible with the new rules.
+
+Use explicit project flags.
+
+Do not rely on the ambient active Firebase alias.
+
+Expected commands after owner approval:
+
+```bash
+firebase deploy --only firestore:rules --project karavali-feild-route
+firebase deploy --only firestore:indexes --project karavali-feild-route
+```
+
+Do not use:
+
+```bash
+firebase deploy
+```
+
+Never deploy Hosting, Functions or other resources as a side effect.
+
+Wait for every required composite index to reach READY state.
+
+Rules also require time to propagate.
+
+After deployment:
+
+- Verify deployed rules.
+- Verify index status.
+- Run harmless authenticated read probes.
+- Recheck the project ID.
+- Verify that unauthorised reads remain denied.
+
+If the new rules would block required existing documents, stop and resolve the migration first.
+
+Do not weaken rules simply to make the deployment succeed.
+
+Require explicit owner go-ahead before running the live deployment commands.
+
+---
+
+# PART 9 — CONTROLLED WEB APPLICATION REPUBLISH
+
+The primary published application remains:
+
+`karavali-field-route.ai.studio`
+
+Audit its actual deployment platform and backend connection.
+
+Determine whether the published hostname:
+
+- Serves a hosted Vite build.
+- Proxies to Cloud Run.
+- Uses an AI Studio managed runtime.
+- Calls the Cloud Run API directly.
+
+Do not assume republishing the AI Studio application automatically updates Cloud Run.
+
+Verify the actual deployment flow and separate the frontend and backend release procedures if necessary.
+
+The deployed browser app must:
+
+- Use `karavali-feild-route`.
+- Use the correct Firebase Auth domain.
+- Preserve existing role and organisation checks.
+- Show the correct Preview/Live state.
+- Use the deployed Firestore project consistently.
+- Make no requests to forbidden or previous projects unintentionally.
+
+Before publishing, require owner approval.
+
+After the approved release, record:
+
+- Build identifier.
+- Deployment URL.
+- Release timestamp.
+- Browser Firebase project ID.
+- Backend hostname.
+- Build SHA-256.
+- Git commit hash.
+
+---
+
+# PART 10 — REAL TWO-DEVICE CROSS-ADMIN TEST
+
+This is the most important acceptance test.
+
+Use two physically separate phones or independent authenticated browser sessions.
+
+Do not share localStorage or IndexedDB between test accounts.
+
+Do not rely on one browser with multiple tabs.
+
+## Device A — Admin A
+
+1. Sign in.
+2. Open Settings → System Diagnostics.
+3. Verify project ID is `karavali-feild-route`.
+4. Verify database is `(default)`.
+5. Verify organizationId is `org_karavali_default`.
+6. Verify Auth claim is Admin.
+7. Verify active Admin record.
+8. Verify active user profile.
+9. Tap `Test Server Read`.
+10. Confirm the result comes from Firestore server, not local cache.
+11. Create a shop.
+12. Create a route if required.
+13. Create a product.
+
+## Device B — Admin B
+
+1. Sign in using the second real Admin account.
+2. Refresh Permissions.
+3. Open System Diagnostics.
+4. Confirm the exact same Firebase project.
+5. Confirm the exact same organisation.
+6. Confirm valid Admin custom claim and active Firestore records.
+7. Run `Test Server Read`.
+8. Confirm the result is source: server.
+9. Open the shop created by Admin A.
+10. Open the route created by Admin A.
+11. Find the product created by Admin A.
+
+The records must appear without copying them, manually recreating them or signing in as Admin A.
+
+Repeat in reverse:
+
+- Admin B creates a shop.
+- Admin A sees it.
+
+## Device C — Salesman
+
+1. Sign in.
+2. Open assigned routes.
+3. Create a new shop.
+4. Confirm it becomes active immediately.
+5. Confirm there is no approval step.
+6. Confirm both Admins can see it.
+7. Create a permitted field operation record where applicable.
+
+Verify that other Salesmen cannot see unauthorised private records.
+
+## Evidence
+
+Record:
+
+- Sanitised screenshots.
+- Timestamp.
+- Account role label.
+- Project ID.
+- Organization ID.
+- Query result status.
+- Server/cache source.
+- Document counts.
+- Safe error codes.
+- Test outcome.
+
+Never capture or publish authentication tokens, API keys, private contact details or confidential financial records.
+
+---
+
+# PART 11 — PRODUCTION FINANCIAL POSTING REMAINS DISABLED
+
+This phase does not approve production Business Suite financial posting.
+
+Keep:
+
+```env
+KARAVALI_TRUSTED_POST_MODE=live_disabled
+```
+
+No live Admin SDK posting.
+
+No production invoice commits.
+
+No production stock transfers.
+
+No financial migrations.
+
+No App Check enforcement unless separately approved.
+
+Do not remove server-side verification.
+
+Do not open direct client financial writes.
+
+Keep the production system fail-closed.
+
+Field Operations and shared organisation data access may be certified independently of the Business Suite financial transaction boundary.
+
+---
+
+# PART 12 — ROLLBACK AND INCIDENT PLAN
+
+Before any approved production rules/index deployment or migration, prepare:
+
+1. Current deployed rules snapshot.
+2. Existing deployed index definitions.
+3. Project identity confirmation.
+4. Data migration dry-run report.
+5. Document count baseline.
+6. Migration idempotency key.
+7. Batch and checkpoint strategy.
+8. Post-deployment read tests.
+9. Rollback procedure.
+10. Incident owner and escalation process.
+
+Do not assume rolling back a Firestore ruleset reverses document migrations.
+
+Do not automatically delete documents or indexes when tests fail.
+
+If a deployment causes permission-denied errors:
+
+- Identify the affected collection.
+- Compare the deployed rule.
+- Compare query constraints.
+- Verify organizationId coverage.
+- Check index readiness.
+- Restore the known-good rule version only after confirming the correct rollback target.
+
+Never use destructive database cleanup as a debugging method.
+
+---
+
+# PART 13 — GITHUB AND RELEASE VERSIONING
+
+Inspect the existing Git repository.
+
+Confirm:
+
+- Intended repository.
+- Branch.
+- Current commit.
+- Uncommitted changes.
+- GitHub Actions state.
+- Existing Phase 5.9 evidence.
+
+Create a logical Phase 5.10 commit structure.
+
+Example:
+
+- `test: complete multi-admin firestore emulator certification`
+- `fix: backfill organisation data safely`
+- `security: finalise production firestore rules`
+- `ops: add controlled admin provisioning procedure`
+- `docs: document phase 5.10 production rollout`
+
+Only commit actual completed work.
+
+Do not publish secrets, production data exports, Auth records or private contact details.
+
+Do not force push.
+
+Record the final commit hash.
+
+---
+
+# PART 14 — ACCEPTANCE CRITERIA
+
+| Area | Required evidence |
+|---|---|
+| Auth Emulator | Real synthetic users pass |
+| Firestore Emulator | Real rules and query tests pass |
+| Multi-admin | Admin A and B see shared records |
+| Cross-organisation | Access correctly denied |
+| Organisation inventory | All 28 collections accounted for |
+| Legacy data | Missing organizationId resolved or migration plan approved |
+| Migration | Dry-run, verification and rollback ready |
+| Admin provisioning | Both target accounts correctly configured |
+| Claims | Existing claims preserved and token refresh verified |
+| Shop creation | Salesman and Admin create immediately active shops |
+| Route security | Single and multi-salesman assignments tested |
+| Rules | Deployed only after explicit approval |
+| Indexes | All required indexes reach READY |
+| Republish | Correct project and backend confirmed |
+| Two devices | Actual independent live test passes |
+| Data integrity | No duplicate, lost or unexpectedly hidden documents |
+| Diagnostics | Both Admins show source: server |
+| Financial safety | Trusted posting remains live_disabled |
+| GitHub | Verified commit and push |
+
+---
+
+# PART 15 — FINAL PHASE REPORT
+
+Create:
+
+`PHASE_5_10_FINAL_REPORT.md`
+
+Include:
+
+1. Executive verdict.
+2. Phase 5.9 audit findings.
+3. Real Firestore Emulator certification.
+4. Firebase project inventory.
+5. Existing data source decision.
+6. All 28 collection inventory.
+7. Legacy organizationId findings.
+8. Organisation migration results or plan.
+9. Admin provisioning results.
+10. Custom claim verification.
+11. Firestore rules deployment status.
+12. Composite index deployment status.
+13. Frontend publishing status.
+14. Two-phone cross-admin test evidence.
+15. Salesman instant shop test evidence.
+16. Screenshots and sanitised diagnostic results.
+17. Security and financial safety status.
+18. GitHub commit and release details.
+19. Remaining blockers.
+
+End with one:
+
+- `PHASE 5.10 COMPLETE`
+- `PHASE 5.10 PARTIALLY COMPLETE`
+- `PHASE 5.10 BLOCKED`
+
+Separately report:
+
+`MULTI-ADMIN LIVE DATA ACCESS: VERIFIED / NOT VERIFIED`
+
+and:
+
+`PRODUCTION BUSINESS SUITE FINANCIAL POSTING: DISABLED`
+
+---
+
+# FINAL EXECUTION INSTRUCTION
+
+Start by auditing the actual Phase 5.9 code and completing the local Firestore Emulator tests.
+
+Next, perform a read-only inventory of both live Firebase projects.
+
+Do not assume the correct project contains all existing data.
+
+Do not automatically assign every legacy document to the default organisation.
+
+Do not provision live Admin accounts until their exact Firebase Auth UIDs and target project are confirmed.
+
+Do not deploy live rules or indexes until the full Emulator tests pass and the owner explicitly approves the production deployment.
+
+Do not migrate live data without an approved, verified dry-run and backup plan.
+
+The final goal is simple:
+
+Admin A creates a shop or product on one phone. Admin B opens another phone, signs in, and sees that exact record from the same organisation's Firestore database.
+
+A Salesman adds a shop on an assigned route. It is active immediately, and both Admins can see it without approval.
+
+Prove these outcomes using real independent devices and server-sourced Firestore reads—not screenshots of Preview mode, mocks or in-memory tests.

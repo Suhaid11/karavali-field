@@ -14,6 +14,7 @@ import {
   haversineDistanceM,
 } from '../utils/geo';
 import { evaluateVisitGpsFlag } from '../utils/routes';
+import { GoogleMapsNavButton } from './GoogleMapsNavButton';
 
 export type VisitModalMode = 'checkin' | 'checkout' | 'skip';
 
@@ -251,6 +252,21 @@ export function VisitActionModal({
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-canvas border border-line px-3 py-2">
+            <div className="min-w-0 text-xs">
+              <div className="font-semibold text-ink truncate">{shop.shopName}</div>
+              <div className="text-ink-muted truncate">{shop.area || shop.town}</div>
+            </div>
+            <GoogleMapsNavButton
+              coordinates={{ lat: shop.lat, lng: shop.lng }}
+              shopName={shop.shopName}
+              label={t.navigateGoogleMaps}
+              unavailableMessage={t.locationUnavailableGps}
+              compact
+              showUnavailableHint
+            />
+          </div>
+
           {/* GPS status card for check-in / check-out */}
           {mode !== 'skip' && (
             <div className="space-y-3">

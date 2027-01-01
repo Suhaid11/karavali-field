@@ -26,37 +26,88 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function isAdmin() {
-      let uDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+    function isBootstrapAdmin() {
       return isVerified() &&
-        ('role' in request.auth.token) &&
-        request.auth.token.role == 'admin' &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        ('email' in request.auth.token) &&
+        request.auth.token.email.lower() == 'suhaid.dev@gmail.com';
+    }
+
+    function isValidOrgId(val) {
+      return val is string && val.size() >= 3 && val.size() <= 80 && val.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function activeOrgId() {
+      let uDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      return (uDoc != null && ('organizationId' in uDoc.data) && uDoc.data.organizationId is string && uDoc.data.organizationId.size() >= 3)
+        ? uDoc.data.organizationId
+        : (('organizationId' in request.auth.token) && request.auth.token.organizationId is string && request.auth.token.organizationId.size() >= 3
+          ? request.auth.token.organizationId
+          : 'org_karavali_default');
+    }
+
+    function belongsToActiveOrg(data) {
+      return ('organizationId' in data) && data.organizationId == activeOrgId();
+    }
+
+    function belongsToActiveOrgOrLegacy(data) {
+      let orgId = activeOrgId();
+      return (('organizationId' in data) && data.organizationId == orgId) ||
+        (!('organizationId' in data) && orgId == 'org_karavali_default');
+    }
+
+    function isDirectoryAdmin() {
+      let uDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      let aDoc = get(/databases/$(database)/documents/admins/$(request.auth.uid));
+      return aDoc != null &&
+        (!('active' in aDoc.data) || aDoc.data.active == true) &&
         uDoc != null &&
         uDoc.data.role == 'admin' &&
-        uDoc.data.active == true;
+        uDoc.data.active == true &&
+        (!('accountStatus' in uDoc.data) || uDoc.data.accountStatus == 'active') &&
+        (!('organizationId' in aDoc.data) || !('organizationId' in uDoc.data) || aDoc.data.organizationId == uDoc.data.organizationId) &&
+        (!('organizationId' in request.auth.token) || !('organizationId' in uDoc.data) || request.auth.token.organizationId == uDoc.data.organizationId);
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() &&
+        ('role' in request.auth.token) &&
+        request.auth.token.role == 'admin' &&
+        isDirectoryAdmin()
+      );
     }
 
     function isActiveSalesman() {
       let uDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
       return isVerified() &&
+        !isBootstrapAdmin() &&
         uDoc != null &&
         uDoc.data.active == true &&
+        (!('accountStatus' in uDoc.data) || uDoc.data.accountStatus == 'active') &&
         uDoc.data.role == 'salesman' &&
         !exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-        (!('role' in request.auth.token) || request.auth.token.role == 'salesman');
+        (!('role' in request.auth.token) || request.auth.token.role == 'salesman') &&
+        (!('organizationId' in request.auth.token) || !('organizationId' in uDoc.data) || request.auth.token.organizationId == uDoc.data.organizationId);
     }
 
-    function isActiveUser() {
+    function isActiveDirectoryUser() {
       let uDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
-      let hasAdm = exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+      let aDoc = get(/databases/$(database)/documents/admins/$(request.auth.uid));
       return isVerified() &&
         uDoc != null &&
         uDoc.data.active == true &&
+        (!('accountStatus' in uDoc.data) || uDoc.data.accountStatus == 'active') &&
+        (!('organizationId' in request.auth.token) || !('organizationId' in uDoc.data) || request.auth.token.organizationId == uDoc.data.organizationId) &&
         (
-          (uDoc.data.role == 'admin' && hasAdm && ('role' in request.auth.token) && request.auth.token.role == 'admin') ||
-          (uDoc.data.role == 'salesman' && !hasAdm && (!('role' in request.auth.token) || request.auth.token.role == 'salesman'))
+          (uDoc.data.role == 'admin' && aDoc != null && (!('active' in aDoc.data) || aDoc.data.active == true) &&
+            (!('organizationId' in aDoc.data) || !('organizationId' in uDoc.data) || aDoc.data.organizationId == uDoc.data.organizationId) &&
+            ('role' in request.auth.token) && request.auth.token.role == 'admin') ||
+          (uDoc.data.role == 'salesman' && aDoc == null && (!('role' in request.auth.token) || request.auth.token.role == 'salesman'))
         );
+    }
+
+    function isActiveUser() {
+      return isBootstrapAdmin() || isActiveDirectoryUser();
     }
 
     function isOwner(userId) {
@@ -106,11 +157,35 @@ service cloud.firestore {
         isAssignedToShopDoc(get(/databases/$(database)/documents/shops/$(shopId)).data, uid);
     }
 
+    function isRouteAssignedToSalesman(routeData, uid) {
+      return routeData.salesmanUid == uid ||
+        (('salesmanUids' in routeData) && routeData.salesmanUids is list && uid in routeData.salesmanUids);
+    }
+
+    function isValidSalesmanShopRoute(orgId) {
+      let d = request.resource.data;
+      let uid = request.auth.uid;
+      let rDoc = get(/databases/$(database)/documents/routes/$(d.routeId));
+      let r = rDoc != null ? rDoc.data : {};
+      let uList = d.assignedSalesmanUids;
+      return rDoc != null &&
+        ((('organizationId' in r) && r.organizationId == orgId) ||
+          (!('organizationId' in r) && orgId == 'org_karavali_default')) &&
+        isRouteAssignedToSalesman(r, uid) &&
+        uList is list &&
+        uList.size() >= 1 &&
+        uid in uList && (
+          (('salesmanUids' in r) && r.salesmanUids is list)
+            ? (uList.toSet() == r.salesmanUids.toSet())
+            : (uList == [uid])
+        );
+    }
+
     function isValidVisitTarget(routeId, shopId, shopLat, shopLng) {
       let rDoc = get(/databases/$(database)/documents/routes/$(routeId));
       let sDoc = get(/databases/$(database)/documents/shops/$(shopId));
       return rDoc != null &&
-        rDoc.data.salesmanUid == request.auth.uid &&
+        isRouteAssignedToSalesman(rDoc.data, request.auth.uid) &&
         shopId in rDoc.data.shopIds &&
         sDoc != null &&
         shopLat == sDoc.data.lat &&
@@ -119,82 +194,100 @@ service cloud.firestore {
 
     function isValidAdminRecord(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'grantedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedAt', 'organizationId', 'active', 'grantedByUid', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.uid == userId &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('organizationId' in data) || isValidOrgId(data.organizationId)) &&
+        (!('active' in data) || data.active is bool) &&
+        (!('grantedByUid' in data) || isValidId(data.grantedByUid)) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp) &&
         data.grantedAt is timestamp;
     }
 
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'phone', 'role', 'active', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'role', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'phone', 'role', 'active', 'accountStatus',
+          'organizationId', 'assignedWarehouseId', 'photoUrl', 'authProvider', 'lastLoginAt',
+          'approvedByUid', 'approvedAt', 'rejectedByUid', 'rejectedAt', 'rejectionReason',
+          'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.uid) &&
         data.uid == userId &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
         isOptionalBoundedString(data.phone, 20) &&
-        data.role in ['admin', 'salesman'] &&
+        data.role in ['admin', 'salesman', 'pending'] &&
         data.active is bool &&
+        (data.role != 'pending' || data.active == false) &&
+        (!('accountStatus' in data) || data.accountStatus in ['pending_approval', 'active', 'suspended', 'rejected']) &&
+        (!('organizationId' in data) || isValidOrgId(data.organizationId)) &&
+        (!('assignedWarehouseId' in data) || isOptionalBoundedString(data.assignedWarehouseId, 80)) &&
+        (!('photoUrl' in data) || isOptionalBoundedString(data.photoUrl, 300)) &&
+        (!('authProvider' in data) || isOptionalBoundedString(data.authProvider, 40)) &&
+        (!('lastLoginAt' in data) || data.lastLoginAt is timestamp) &&
+        (!('approvedByUid' in data) || isValidId(data.approvedByUid)) &&
+        (!('approvedAt' in data) || data.approvedAt is timestamp) &&
+        (!('rejectedByUid' in data) || isValidId(data.rejectedByUid)) &&
+        (!('rejectedAt' in data) || data.rejectedAt is timestamp) &&
+        (!('rejectionReason' in data) || isOptionalBoundedString(data.rejectionReason, 240)) &&
+        (!('updatedByUid' in data) || isValidId(data.updatedByUid)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
-    function isValidShop(data, shopId) {
-      return data.keys().hasAll([
-          'id', 'clientId', 'shopName', 'ownerName', 'phone',
-          'floorUnit', 'street', 'area', 'landmark', 'town', 'pinCode',
-          'lat', 'lng', 'gpsAccuracyM', 'addressStatus', 'photoUrl',
-          'status', 'createdByUid', 'createdByName', 'createdByRole',
-          'approvedByUid', 'rejectionReason', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'clientId', 'shopName', 'ownerName', 'phone',
-          'floorUnit', 'street', 'area', 'landmark', 'town', 'pinCode',
-          'lat', 'lng', 'gpsAccuracyM', 'addressStatus', 'photoUrl',
-          'remarks', 'status', 'createdByUid', 'createdByName', 'createdByRole',
-          'approvedByUid', 'rejectionReason', 'assignedSalesmanUids',
-          'routeId', 'displayAddress', 'state', 'placeCategory', 'mapFeatureId',
-          'createdAt', 'updatedAt'
-        ]) &&
-        (!('remarks' in data) || isOptionalBoundedString(data.remarks, 500)) &&
-        (!('routeId' in data) || isValidId(data.routeId)) &&
-        (!('displayAddress' in data) || isOptionalBoundedString(data.displayAddress, 260)) &&
-        (!('state' in data) || isOptionalBoundedString(data.state, 80)) &&
-        (!('placeCategory' in data) || isOptionalBoundedString(data.placeCategory, 80)) &&
-        (!('mapFeatureId' in data) || isOptionalBoundedString(data.mapFeatureId, 120)) &&
-        (!('assignedSalesmanUids' in data) ||
-          (data.assignedSalesmanUids is list && data.assignedSalesmanUids.size() <= 50)) &&
-        isValidId(data.id) &&
-        data.id == shopId &&
-        data.clientId is string && data.clientId.size() >= 6 && data.clientId.size() <= 80 && data.clientId.matches('^[a-zA-Z0-9_\\-]+$') &&
-        data.shopName is string && data.shopName.size() >= 2 && data.shopName.size() <= 120 &&
-        isOptionalBoundedString(data.ownerName, 100) &&
-        (data.phone == '' || (data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 15 && data.phone.matches('^[0-9+\\-\\s]{10,15}$'))) &&
-        isOptionalBoundedString(data.floorUnit, 80) &&
-        isOptionalBoundedString(data.street, 160) &&
-        isOptionalBoundedString(data.area, 120) &&
-        isOptionalBoundedString(data.landmark, 140) &&
-        isOptionalBoundedString(data.town, 100) &&
-        isOptionalBoundedString(data.pinCode, 10) &&
-        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
-        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
-        data.gpsAccuracyM is number && data.gpsAccuracyM >= 0 && data.gpsAccuracyM <= 50000 &&
-        data.addressStatus in ['resolved', 'pending_geocode', 'manual'] &&
-        isOptionalBoundedString(data.photoUrl, 300) &&
-        data.status in ['approved', 'pending_approval', 'rejected'] &&
-        isValidId(data.createdByUid) &&
-        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100 &&
-        data.createdByRole in ['admin', 'salesman'] &&
-        isOptionalBoundedString(data.approvedByUid, 128) &&
-        isOptionalBoundedString(data.rejectionReason, 240) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+    function isValidIncomingShop(shopId) {
+      let d = request.resource.data;
+      let expectedKeys = 24 +
+        (('organizationId' in d) ? 1 : 0) +
+        (('remarks' in d) ? 1 : 0) +
+        (('assignedSalesmanUids' in d) ? 1 : 0) +
+        (('routeId' in d) ? 1 : 0) +
+        (('displayAddress' in d) ? 1 : 0) +
+        (('state' in d) ? 1 : 0) +
+        (('placeCategory' in d) ? 1 : 0) +
+        (('mapFeatureId' in d) ? 1 : 0);
+      return d.keys().size() == expectedKeys &&
+        (!('organizationId' in d) || (d.organizationId is string && d.organizationId.size() >= 3 && d.organizationId.size() <= 80)) &&
+        (!('remarks' in d) || (d.remarks is string && d.remarks.size() <= 500)) &&
+        (!('routeId' in d) || (d.routeId is string && d.routeId.size() >= 1 && d.routeId.size() <= 128)) &&
+        (!('displayAddress' in d) || (d.displayAddress is string && d.displayAddress.size() <= 260)) &&
+        (!('state' in d) || (d.state is string && d.state.size() <= 80)) &&
+        (!('placeCategory' in d) || (d.placeCategory is string && d.placeCategory.size() <= 80)) &&
+        (!('mapFeatureId' in d) || (d.mapFeatureId is string && d.mapFeatureId.size() <= 120)) &&
+        (!('assignedSalesmanUids' in d) ||
+          (d.assignedSalesmanUids is list && d.assignedSalesmanUids.size() <= 50)) &&
+        d.id == shopId &&
+        d.clientId is string && d.clientId.size() >= 6 && d.clientId.size() <= 80 && d.clientId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        d.shopName is string && d.shopName.size() >= 2 && d.shopName.size() <= 120 &&
+        d.ownerName is string && d.ownerName.size() <= 100 &&
+        (d.phone == '' || (d.phone is string && d.phone.size() >= 10 && d.phone.size() <= 15 && d.phone.matches('^[0-9+\\-\\s]{10,15}$'))) &&
+        d.floorUnit is string && d.floorUnit.size() <= 80 &&
+        d.street is string && d.street.size() <= 160 &&
+        d.area is string && d.area.size() <= 120 &&
+        d.landmark is string && d.landmark.size() <= 140 &&
+        d.town is string && d.town.size() <= 100 &&
+        d.pinCode is string && d.pinCode.size() <= 10 &&
+        d.lat is number && d.lat >= -90 && d.lat <= 90 &&
+        d.lng is number && d.lng >= -180 && d.lng <= 180 &&
+        d.gpsAccuracyM is number && d.gpsAccuracyM >= 0 && d.gpsAccuracyM <= 50000 &&
+        d.addressStatus in ['resolved', 'pending_geocode', 'manual'] &&
+        d.photoUrl is string && d.photoUrl.size() <= 300 &&
+        d.status in ['active', 'inactive', 'approved', 'pending_approval', 'rejected'] &&
+        d.createdByUid is string && d.createdByUid.size() >= 1 && d.createdByUid.size() <= 128 &&
+        d.createdByName is string && d.createdByName.size() >= 1 && d.createdByName.size() <= 100 &&
+        d.createdByRole in ['admin', 'salesman'] &&
+        d.approvedByUid is string && d.approvedByUid.size() <= 128 &&
+        d.rejectionReason is string && d.rejectionReason.size() <= 240 &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
     }
 
     function isValidShopPhoto(data, shopId) {
       return data.keys().hasAll(['shopId', 'ownerUid', 'mimeType', 'dataUrl', 'sizeBytes', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['shopId', 'ownerUid', 'mimeType', 'dataUrl', 'sizeBytes', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['shopId', 'organizationId', 'ownerUid', 'mimeType', 'dataUrl', 'sizeBytes', 'createdAt', 'updatedAt']) &&
+        (!('organizationId' in data) || isValidOrgId(data.organizationId)) &&
         isValidId(data.shopId) &&
         data.shopId == shopId &&
         isValidId(data.ownerUid) &&
@@ -211,18 +304,17 @@ service cloud.firestore {
     }
 
     function isValidRoute(data, routeId) {
-      return data.keys().hasAll([
-          'id', 'name', 'salesmanUid', 'salesmanName', 'shopIds',
-          'weekdays', 'repeat', 'startDate', 'createdByUid', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'name', 'salesmanUid', 'salesmanName', 'shopIds',
-          'weekdays', 'repeat', 'startDate', 'createdByUid', 'createdAt', 'updatedAt'
-        ]) &&
+      let expectedKeys = 11 +
+        (('organizationId' in data) ? 1 : 0) +
+        (('salesmanUids' in data) ? 1 : 0);
+      return data.keys().size() == expectedKeys &&
+        (!('organizationId' in data) || isValidOrgId(data.organizationId)) &&
         isValidId(data.id) &&
         data.id == routeId &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
         isValidId(data.salesmanUid) &&
+        (!('salesmanUids' in data) ||
+          (data.salesmanUids is list && data.salesmanUids.size() >= 1 && data.salesmanUids.size() <= 50 && data.salesmanUid in data.salesmanUids)) &&
         data.salesmanName is string && data.salesmanName.size() >= 1 && data.salesmanName.size() <= 100 &&
         data.shopIds is list && data.shopIds.size() >= 1 && data.shopIds.size() <= 100 &&
         data.weekdays is list && data.weekdays.size() >= 1 && data.weekdays.size() <= 7 &&
@@ -234,62 +326,61 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidVisitMutableFields(data) {
-      return data.status in ['open', 'visited', 'no_sale', 'skipped'] &&
-        isNullableLat(data.checkOutLat) &&
-        isNullableLng(data.checkOutLng) &&
-        isNullableNonNegNumber(data.checkOutAccuracyM, 50000) &&
-        isNullableNonNegNumber(data.checkOutDistanceM, 20000000) &&
-        data.flagged is bool &&
-        data.flagReasons is list && data.flagReasons.size() <= 6 &&
-        data.flagReasons.hasOnly(['far_from_shop', 'poor_gps', 'checkout_far_from_shop', 'checkout_poor_gps']) &&
-        isOptionalBoundedString(data.flagReasonText, 300) &&
-        isOptionalBoundedString(data.skipReason, 300) &&
-        isOptionalBoundedString(data.noSaleReason, 300) &&
-        isOptionalBoundedString(data.remark, 500) &&
-        (!data.flagged || data.flagReasonText.size() >= 2) &&
-        (data.status != 'skipped' || (data.checkInAt == null && data.checkOutAt == null && data.skipReason.size() >= 2)) &&
-        (data.status != 'open' || (data.checkInAt is timestamp && data.checkOutAt == null)) &&
-        (data.status != 'visited' || (data.checkInAt is timestamp && data.checkOutAt is timestamp)) &&
-        (data.status != 'no_sale' || (data.checkInAt is timestamp && data.checkOutAt is timestamp && data.noSaleReason.size() >= 2)) &&
-        data.updatedAt is timestamp;
+    function isValidIncomingVisitMutable() {
+      let d = request.resource.data;
+      return (
+          (('organizationId' in d) && d.keys().size() == 33) ||
+          (!('organizationId' in d) && d.keys().size() == 32)
+        ) &&
+        d.status in ['open', 'visited', 'no_sale', 'skipped'] &&
+        isNullableLat(d.checkOutLat) &&
+        isNullableLng(d.checkOutLng) &&
+        isNullableNonNegNumber(d.checkOutAccuracyM, 50000) &&
+        isNullableNonNegNumber(d.checkOutDistanceM, 20000000) &&
+        d.flagged is bool &&
+        d.flagReasons is list && d.flagReasons.size() <= 6 &&
+        d.flagReasons.hasOnly(['far_from_shop', 'poor_gps', 'checkout_far_from_shop', 'checkout_poor_gps']) &&
+        d.flagReasonText is string && d.flagReasonText.size() <= 300 &&
+        d.skipReason is string && d.skipReason.size() <= 300 &&
+        d.noSaleReason is string && d.noSaleReason.size() <= 300 &&
+        d.remark is string && d.remark.size() <= 500 &&
+        (!d.flagged || d.flagReasonText.size() >= 2) &&
+        (d.status != 'skipped' || (d.checkInAt == null && d.checkOutAt == null && d.skipReason.size() >= 2)) &&
+        (d.status != 'open' || (d.checkInAt is timestamp && d.checkOutAt == null)) &&
+        (d.status != 'visited' || (d.checkInAt is timestamp && d.checkOutAt is timestamp)) &&
+        (d.status != 'no_sale' || (d.checkInAt is timestamp && d.checkOutAt is timestamp && d.noSaleReason.size() >= 2)) &&
+        d.updatedAt is timestamp;
     }
 
-    function isValidVisit(data, visitId) {
-      return data.keys().size() == 32 &&
-        data.keys().hasOnly([
-          'id', 'routeId', 'routeName', 'routeDate', 'shopId', 'shopName',
-          'shopOwnerName', 'shopArea', 'shopLat', 'shopLng', 'sequenceNumber',
-          'salesmanUid', 'salesmanName', 'status',
-          'checkInAt', 'checkInLat', 'checkInLng', 'checkInAccuracyM', 'checkInDistanceM',
-          'checkOutAt', 'checkOutLat', 'checkOutLng', 'checkOutAccuracyM', 'checkOutDistanceM',
-          'flagged', 'flagReasons', 'flagReasonText', 'skipReason', 'noSaleReason', 'remark',
-          'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) &&
-        data.id == visitId &&
-        isValidId(data.routeId) &&
-        data.routeName is string && data.routeName.size() >= 1 && data.routeName.size() <= 100 &&
-        isValidDateStr(data.routeDate) &&
-        isValidId(data.shopId) &&
-        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120 &&
-        isOptionalBoundedString(data.shopOwnerName, 100) &&
-        isOptionalBoundedString(data.shopArea, 120) &&
-        data.shopLat is number && data.shopLat >= -90 && data.shopLat <= 90 &&
-        data.shopLng is number && data.shopLng >= -180 && data.shopLng <= 180 &&
-        data.sequenceNumber is number && data.sequenceNumber >= 1 && data.sequenceNumber <= 100 &&
-        isValidId(data.salesmanUid) &&
-        data.salesmanName is string && data.salesmanName.size() >= 1 && data.salesmanName.size() <= 100 &&
-        isNullableLat(data.checkInLat) &&
-        isNullableLng(data.checkInLng) &&
-        isNullableNonNegNumber(data.checkInAccuracyM, 50000) &&
-        isNullableNonNegNumber(data.checkInDistanceM, 20000000) &&
-        data.createdAt is timestamp &&
-        isValidVisitMutableFields(data);
+    function isValidIncomingVisit(visitId) {
+      let d = request.resource.data;
+      return (!('organizationId' in d) || isValidOrgId(d.organizationId)) &&
+        d.id == visitId &&
+        isValidId(d.routeId) &&
+        d.routeName is string && d.routeName.size() >= 1 && d.routeName.size() <= 100 &&
+        isValidDateStr(d.routeDate) &&
+        isValidId(d.shopId) &&
+        d.shopName is string && d.shopName.size() >= 1 && d.shopName.size() <= 120 &&
+        d.shopOwnerName is string && d.shopOwnerName.size() <= 100 &&
+        d.shopArea is string && d.shopArea.size() <= 120 &&
+        d.shopLat is number && d.shopLat >= -90 && d.shopLat <= 90 &&
+        d.shopLng is number && d.shopLng >= -180 && d.shopLng <= 180 &&
+        d.sequenceNumber is number && d.sequenceNumber >= 1 && d.sequenceNumber <= 100 &&
+        isValidId(d.salesmanUid) &&
+        d.salesmanName is string && d.salesmanName.size() >= 1 && d.salesmanName.size() <= 100 &&
+        isNullableLat(d.checkInLat) &&
+        isNullableLng(d.checkInLng) &&
+        isNullableNonNegNumber(d.checkInAccuracyM, 50000) &&
+        isNullableNonNegNumber(d.checkInDistanceM, 20000000) &&
+        d.createdAt is timestamp &&
+        isValidIncomingVisitMutable();
     }
 
-    function isValidVisitUpdate(d, prev) {
+    function isValidVisitUpdateFields() {
+      let d = request.resource.data;
+      let prev = resource.data;
       return d.id == prev.id &&
+        (!('organizationId' in prev) || d.organizationId == prev.organizationId) &&
         d.routeId == prev.routeId &&
         d.routeName == prev.routeName &&
         d.routeDate == prev.routeDate &&
@@ -306,7 +397,9 @@ service cloud.firestore {
         d.updatedAt == request.time;
     }
 
-    function isValidSalesmanCheckout(d, prev) {
+    function isValidSalesmanCheckoutFields() {
+      let d = request.resource.data;
+      let prev = resource.data;
       return prev.salesmanUid == request.auth.uid &&
         prev.status == 'open' &&
         d.status in ['visited', 'no_sale'] &&
@@ -328,7 +421,8 @@ service cloud.firestore {
 
     function isValidActiveVisit(data, userId) {
       return data.keys().hasAll(['salesmanUid', 'visitId', 'routeId', 'shopId', 'shopName', 'startedAt']) &&
-        data.keys().hasOnly(['salesmanUid', 'visitId', 'routeId', 'shopId', 'shopName', 'startedAt']) &&
+        data.keys().hasOnly(['organizationId', 'salesmanUid', 'visitId', 'routeId', 'shopId', 'shopName', 'startedAt']) &&
+        (!('organizationId' in data) || isValidOrgId(data.organizationId)) &&
         isValidId(data.salesmanUid) &&
         data.salesmanUid == userId &&
         isValidId(data.visitId) &&
@@ -340,7 +434,8 @@ service cloud.firestore {
 
     function isValidShopChangeLog(data, logId) {
       return data.keys().hasAll(['id', 'shopId', 'shopName', 'changedByUid', 'changedByName', 'changedByRole', 'changes', 'changedAt']) &&
-        data.keys().hasOnly(['id', 'shopId', 'shopName', 'changedByUid', 'changedByName', 'changedByRole', 'changes', 'changedAt']) &&
+        data.keys().hasOnly(['id', 'organizationId', 'shopId', 'shopName', 'changedByUid', 'changedByName', 'changedByRole', 'changes', 'changedAt']) &&
+        (!('organizationId' in data) || isValidOrgId(data.organizationId)) &&
         isValidId(data.id) &&
         data.id == logId &&
         isValidId(data.shopId) &&
@@ -353,18 +448,10 @@ service cloud.firestore {
     }
 
     function isValidSaleEntry(data, saleId) {
-      return data.keys().hasAll([
-          'id', 'visitId', 'routeId', 'routeName', 'routeDate',
-          'shopId', 'shopName', 'shopArea', 'salesmanUid', 'salesmanName',
-          'product', 'quantity', 'saleAmount', 'cashAmount', 'upiAmount', 'balanceAmount',
-          'remark', 'extraRemark', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'visitId', 'routeId', 'routeName', 'routeDate',
-          'shopId', 'shopName', 'shopArea', 'salesmanUid', 'salesmanName',
-          'product', 'quantity', 'saleAmount', 'cashAmount', 'upiAmount', 'balanceAmount',
-          'remark', 'extraRemark', 'createdAt', 'updatedAt'
-        ]) &&
+      return (
+          (('organizationId' in data) && isValidOrgId(data.organizationId) && data.keys().size() == 21) ||
+          (!('organizationId' in data) && data.keys().size() == 20)
+        ) &&
         isValidId(data.id) &&
         data.id == saleId &&
         isValidId(data.visitId) &&
@@ -393,7 +480,8 @@ service cloud.firestore {
 
     function isValidSaleChangeLog(data, logId) {
       return data.keys().hasAll(['id', 'saleId', 'visitId', 'shopId', 'shopName', 'changedByUid', 'changedByName', 'changedByRole', 'changes', 'changedAt']) &&
-        data.keys().hasOnly(['id', 'saleId', 'visitId', 'shopId', 'shopName', 'changedByUid', 'changedByName', 'changedByRole', 'changes', 'changedAt']) &&
+        data.keys().hasOnly(['id', 'organizationId', 'saleId', 'visitId', 'shopId', 'shopName', 'changedByUid', 'changedByName', 'changedByRole', 'changes', 'changedAt']) &&
+        (!('organizationId' in data) || isValidOrgId(data.organizationId)) &&
         isValidId(data.id) &&
         data.id == logId &&
         isValidId(data.saleId) &&
@@ -408,100 +496,164 @@ service cloud.firestore {
     }
 
     match /admins/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidId(userId) && isAdmin() && isValidAdminRecord(incoming(), userId) && incoming().grantedAt == request.time;
-      allow update: if false;
-      allow delete: if isValidId(userId) && isAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || (isAdmin() && belongsToActiveOrgOrLegacy(existing())));
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
+      allow create: if isValidId(userId) && isAdmin() && isValidAdminRecord(incoming(), userId) &&
+        (!('organizationId' in incoming()) || incoming().organizationId == activeOrgId()) &&
+        incoming().grantedAt == request.time;
+      allow update: if isValidId(userId) && isAdmin() &&
+        belongsToActiveOrgOrLegacy(existing()) &&
+        isValidAdminRecord(incoming(), userId) &&
+        (!('organizationId' in incoming()) || incoming().organizationId == activeOrgId());
+      allow delete: if isValidId(userId) && isAdmin() && belongsToActiveOrgOrLegacy(existing());
     }
 
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || (isAdmin() && belongsToActiveOrgOrLegacy(existing())));
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create: if isVerified() && isValidId(userId) && isValidUserProfile(incoming(), userId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
+          (isAdmin() && (!('organizationId' in incoming()) || incoming().organizationId == activeOrgId())) ||
           (isOwner(userId) &&
-            incoming().role == 'salesman' &&
+            incoming().role in ['pending', 'salesman'] &&
             incoming().active == false &&
-            incoming().email == request.auth.token.email)
+            (!('accountStatus' in incoming()) || incoming().accountStatus == 'pending_approval') &&
+            !('approvedByUid' in incoming()) &&
+            !('approvedAt' in incoming()) &&
+            !('rejectedByUid' in incoming()) &&
+            !('rejectedAt' in incoming()) &&
+            !('rejectionReason' in incoming()) &&
+            !('assignedWarehouseId' in incoming()) &&
+            !('updatedByUid' in incoming()) &&
+            ('email' in request.auth.token) &&
+            incoming().email.lower() == request.auth.token.email.lower() &&
+            (!('organizationId' in incoming()) || incoming().organizationId == 'org_karavali_default'))
         );
       allow update: if isVerified() && isValidId(userId) && isValidUserProfile(incoming(), userId) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'role', 'active', 'updatedAt'])) ||
-          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'updatedAt']))
+          (isAdmin() &&
+            belongsToActiveOrgOrLegacy(existing()) &&
+            (!('organizationId' in incoming()) || incoming().organizationId == activeOrgId()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'phone', 'role', 'active', 'accountStatus',
+              'organizationId', 'assignedWarehouseId', 'approvedByUid', 'approvedAt',
+              'rejectedByUid', 'rejectedAt', 'rejectionReason', 'updatedByUid', 'updatedAt'
+            ])) ||
+          (isOwner(userId) &&
+            (!('organizationId' in existing()) || incoming().organizationId == existing().organizationId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'lastLoginAt', 'updatedAt']))
         );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && isAdmin() && belongsToActiveOrgOrLegacy(existing());
     }
 
-    match /shops/{shopId} {
-      allow get: if isValidId(shopId) && isActiveUser() && (
-        isAdmin() ||
-        existing().createdByUid == request.auth.uid ||
-        isAssignedToShopDoc(existing(), request.auth.uid)
-      );
-      allow list: if isActiveUser() && (
-        isAdmin() ||
-        resource.data.createdByUid == request.auth.uid ||
-        request.auth.uid in resource.data.assignedSalesmanUids
-      );
-      allow create: if isActiveUser() && isValidId(shopId) && isValidShop(incoming(), shopId) &&
-        incoming().createdByUid == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time && (
-          (isAdmin() && incoming().createdByRole == 'admin' && incoming().status == 'approved') ||
-          (!isAdmin() &&
-            incoming().createdByRole == 'salesman' &&
-            incoming().rejectionReason == '' && (
-              (incoming().status == 'pending_approval' &&
-                incoming().approvedByUid == '' &&
-                (!('assignedSalesmanUids' in incoming()) || incoming().assignedSalesmanUids.size() == 0)) ||
-              (incoming().status == 'approved' &&
-                ('routeId' in incoming()) &&
-                exists(/databases/$(database)/documents/routes/$(incoming().routeId)) &&
-                get(/databases/$(database)/documents/routes/$(incoming().routeId)).data.salesmanUid == request.auth.uid &&
-                ('assignedSalesmanUids' in incoming()) &&
-                incoming().assignedSalesmanUids == [request.auth.uid])
-            ))
+    function canCreateShop(shopId) {
+      let d = request.resource.data;
+      let uDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      let orgId = (uDoc != null && ('organizationId' in uDoc.data) && uDoc.data.organizationId is string && uDoc.data.organizationId.size() >= 3)
+        ? uDoc.data.organizationId
+        : (('organizationId' in request.auth.token) && request.auth.token.organizationId is string && request.auth.token.organizationId.size() >= 3
+          ? request.auth.token.organizationId
+          : 'org_karavali_default');
+      let adm = isAdmin();
+      let isSales = !adm &&
+        isVerified() &&
+        uDoc != null &&
+        uDoc.data.active == true &&
+        (!('accountStatus' in uDoc.data) || uDoc.data.accountStatus == 'active') &&
+        uDoc.data.role == 'salesman' &&
+        !exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        (!('role' in request.auth.token) || request.auth.token.role == 'salesman') &&
+        (!('organizationId' in request.auth.token) || !('organizationId' in uDoc.data) || request.auth.token.organizationId == uDoc.data.organizationId);
+      return isValidId(shopId) &&
+        (adm || isSales) &&
+        ('organizationId' in d) &&
+        d.organizationId == orgId &&
+        d.createdByUid == request.auth.uid &&
+        d.createdAt == request.time &&
+        d.updatedAt == request.time &&
+        d.status == 'active' &&
+        isValidIncomingShop(shopId) && (
+          (adm &&
+            d.createdByRole == 'admin' &&
+            (!('routeId' in d) ||
+              (exists(/databases/$(database)/documents/routes/$(d.routeId)) &&
+                ((('organizationId' in get(/databases/$(database)/documents/routes/$(d.routeId)).data) &&
+                    get(/databases/$(database)/documents/routes/$(d.routeId)).data.organizationId == orgId) ||
+                  (!('organizationId' in get(/databases/$(database)/documents/routes/$(d.routeId)).data) &&
+                    orgId == 'org_karavali_default'))))) ||
+          (isSales &&
+            d.createdByRole == 'salesman' &&
+            d.rejectionReason == '' &&
+            d.approvedByUid == '' &&
+            ('routeId' in d) &&
+            ('assignedSalesmanUids' in d) &&
+            isValidSalesmanShopRoute(orgId))
         );
-      allow update: if isActiveUser() && isValidId(shopId) && isValidShop(incoming(), shopId) &&
-        incoming().id == existing().id &&
-        incoming().clientId == existing().clientId &&
-        incoming().createdByUid == existing().createdByUid &&
-        incoming().createdByRole == existing().createdByRole &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+    }
+
+    function canUpdateShop(shopId) {
+      let d = request.resource.data;
+      let prev = resource.data;
+      let adm = isAdmin();
+      let orgId = activeOrgId();
+      return isValidId(shopId) &&
+        (adm || isActiveSalesman()) &&
+        ((('organizationId' in prev) && prev.organizationId == orgId) ||
+          (!('organizationId' in prev) && orgId == 'org_karavali_default')) &&
+        (!('organizationId' in prev) || d.organizationId == prev.organizationId) &&
+        (!('organizationId' in d) || d.organizationId == orgId) &&
+        d.id == prev.id &&
+        d.clientId == prev.clientId &&
+        d.createdByUid == prev.createdByUid &&
+        d.createdByRole == prev.createdByRole &&
+        d.createdAt == prev.createdAt &&
+        d.updatedAt == request.time &&
+        isValidIncomingShop(shopId) && (
+          (adm && d.diff(prev).affectedKeys().hasOnly([
             'shopName', 'ownerName', 'phone', 'floorUnit', 'street', 'area', 'landmark', 'town', 'pinCode',
             'lat', 'lng', 'gpsAccuracyM', 'addressStatus', 'photoUrl', 'remarks',
             'routeId', 'displayAddress', 'state', 'placeCategory', 'mapFeatureId',
             'status', 'approvedByUid', 'rejectionReason', 'assignedSalesmanUids', 'updatedAt'
           ])) ||
-          (existing().createdByUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
+          (prev.createdByUid == request.auth.uid &&
+            d.diff(prev).affectedKeys().hasOnly([
               'shopName', 'ownerName', 'phone', 'floorUnit', 'street', 'area', 'landmark', 'town', 'pinCode',
               'lat', 'lng', 'gpsAccuracyM', 'addressStatus', 'photoUrl', 'remarks',
               'displayAddress', 'state', 'placeCategory', 'mapFeatureId', 'updatedAt'
             ]))
         );
-      allow delete: if isValidId(shopId) && isActiveUser() && (
-        isAdmin() || (existing().createdByUid == request.auth.uid && existing().status == 'pending_approval')
+    }
+
+    match /shops/{shopId} {
+      allow get: if isValidId(shopId) && isActiveUser() && belongsToActiveOrgOrLegacy(existing()) && (
+        isAdmin() ||
+        existing().createdByUid == request.auth.uid ||
+        isAssignedToShopDoc(existing(), request.auth.uid)
       );
+      allow list: if isActiveUser() && resource.data.organizationId == activeOrgId() && (
+        isAdmin() ||
+        resource.data.createdByUid == request.auth.uid ||
+        request.auth.uid in resource.data.assignedSalesmanUids
+      );
+      allow create: if canCreateShop(shopId);
+      allow update: if canUpdateShop(shopId);
+      allow delete: if isValidId(shopId) && isAdmin() && belongsToActiveOrgOrLegacy(existing());
     }
 
     match /shopPhotos/{shopId} {
-      allow get: if isValidId(shopId) && isActiveUser() && (
+      allow get: if isValidId(shopId) && isActiveUser() && belongsToActiveOrgOrLegacy(existing()) && (
         isAdmin() ||
         existing().ownerUid == request.auth.uid ||
         isAssignedToShop(shopId, request.auth.uid)
       );
-      allow list: if isActiveUser() && (
+      allow list: if isActiveUser() && resource.data.organizationId == activeOrgId() && (
         isAdmin() || resource.data.ownerUid == request.auth.uid
       );
       allow create: if isValidId(shopId) && isActiveUser() && isValidShopPhoto(incoming(), shopId) &&
+        belongsToActiveOrg(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
@@ -509,6 +661,8 @@ service cloud.firestore {
             getAfter(/databases/$(database)/documents/shops/$(shopId)).data.createdByUid == request.auth.uid)
         );
       allow update: if isValidId(shopId) && isActiveUser() && isValidShopPhoto(incoming(), shopId) &&
+        belongsToActiveOrgOrLegacy(existing()) &&
+        (!('organizationId' in existing()) || incoming().organizationId == existing().organizationId) &&
         incoming().shopId == existing().shopId &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
@@ -517,97 +671,136 @@ service cloud.firestore {
           (existing().ownerUid == request.auth.uid &&
             getAfter(/databases/$(database)/documents/shops/$(shopId)).data.createdByUid == request.auth.uid)
         );
-      allow delete: if isValidId(shopId) && isActiveUser() && (
+      allow delete: if isValidId(shopId) && isActiveUser() && belongsToActiveOrgOrLegacy(existing()) && (
         isAdmin() ||
         existing().ownerUid == request.auth.uid
       );
     }
 
     match /shopChangeLogs/{logId} {
-      allow get: if isValidId(logId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(logId) && isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create: if isValidId(logId) && isActiveUser() &&
         isValidShopChangeLog(incoming(), logId) &&
+        belongsToActiveOrg(incoming()) &&
         incoming().changedByUid == request.auth.uid &&
         incoming().changedAt == request.time &&
         (incoming().changedByRole == (isAdmin() ? 'admin' : 'salesman')) && (
           isAdmin() ||
           (exists(/databases/$(database)/documents/shops/$(incoming().shopId)) &&
+            belongsToActiveOrgOrLegacy(get(/databases/$(database)/documents/shops/$(incoming().shopId)).data) &&
             get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.createdByUid == request.auth.uid)
         );
       allow update: if false;
       allow delete: if false;
     }
 
+    function canUpdateRoute(routeId) {
+      let d = request.resource.data;
+      let prev = resource.data;
+      let adm = isAdmin();
+      return isValidId(routeId) &&
+        (adm || isActiveSalesman()) &&
+        belongsToActiveOrgOrLegacy(prev) &&
+        (!('organizationId' in prev) || d.organizationId == prev.organizationId) &&
+        d.id == prev.id &&
+        d.createdByUid == prev.createdByUid &&
+        d.createdAt == prev.createdAt &&
+        d.updatedAt == request.time && (
+          (adm && isValidRoute(d, routeId)) ||
+          (!adm &&
+            isRouteAssignedToSalesman(prev, request.auth.uid) &&
+            d.diff(prev).affectedKeys().hasOnly(['shopIds', 'updatedAt']) &&
+            d.shopIds is list &&
+            d.shopIds.size() <= 100 &&
+            d.shopIds.hasAll(prev.shopIds) &&
+            d.shopIds.size() == prev.shopIds.size() + 1)
+        );
+    }
+
     match /routes/{routeId} {
-      allow get: if isValidId(routeId) && isActiveUser() && (
-        isAdmin() || existing().salesmanUid == request.auth.uid
+      allow get: if isValidId(routeId) && isActiveUser() && belongsToActiveOrgOrLegacy(existing()) && (
+        isAdmin() || isRouteAssignedToSalesman(existing(), request.auth.uid)
       );
-      allow list: if isActiveUser() && (
-        isAdmin() || resource.data.salesmanUid == request.auth.uid
+      allow list: if isActiveUser() && resource.data.organizationId == activeOrgId() && (
+        isAdmin() ||
+        resource.data.salesmanUid == request.auth.uid ||
+        request.auth.uid in resource.data.salesmanUids
       );
       allow create: if isValidId(routeId) && isAdmin() && isValidRoute(incoming(), routeId) &&
+        belongsToActiveOrg(incoming()) &&
         incoming().createdByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(routeId) && isActiveUser() && isValidRoute(incoming(), routeId) &&
-        incoming().id == existing().id &&
-        incoming().createdByUid == existing().createdByUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          (existing().salesmanUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['shopIds', 'updatedAt']) &&
-            incoming().shopIds.hasAll(existing().shopIds) &&
-            incoming().shopIds.size() == existing().shopIds.size() + 1)
+      allow update: if canUpdateRoute(routeId);
+      allow delete: if isValidId(routeId) && isAdmin() && belongsToActiveOrgOrLegacy(existing());
+    }
+
+    function canCreateVisit(visitId) {
+      let d = request.resource.data;
+      return isValidId(visitId) &&
+        isActiveUser() &&
+        belongsToActiveOrg(d) &&
+        d.salesmanUid == request.auth.uid &&
+        d.createdAt == request.time &&
+        d.updatedAt == request.time &&
+        isTodayIst(d.routeDate, request.time) &&
+        isValidIncomingVisit(visitId) &&
+        isValidVisitTarget(d.routeId, d.shopId, d.shopLat, d.shopLng) && (
+          (d.status == 'open' &&
+            d.checkInAt == request.time &&
+            d.checkOutAt == null &&
+            getAfter(/databases/$(database)/documents/activeVisits/$(request.auth.uid)).data.visitId == visitId) ||
+          (d.status == 'skipped' &&
+            d.checkInAt == null &&
+            d.checkOutAt == null)
         );
-      allow delete: if isValidId(routeId) && isAdmin();
+    }
+
+    function canUpdateVisit(visitId) {
+      let adm = isAdmin();
+      return isValidId(visitId) &&
+        (adm || isActiveSalesman()) &&
+        belongsToActiveOrgOrLegacy(resource.data) &&
+        isValidVisitUpdateFields() &&
+        isValidIncomingVisitMutable() && (
+          adm || isValidSalesmanCheckoutFields()
+        );
     }
 
     match /visits/{visitId} {
-      allow get: if isValidId(visitId) && isActiveUser() && (
+      allow get: if isValidId(visitId) && isActiveUser() && belongsToActiveOrgOrLegacy(existing()) && (
         isAdmin() || existing().salesmanUid == request.auth.uid
       );
-      allow list: if isActiveUser() && (
+      allow list: if isActiveUser() && resource.data.organizationId == activeOrgId() && (
         isAdmin() || resource.data.salesmanUid == request.auth.uid
       );
-      allow create: if isValidId(visitId) && isActiveUser() && isValidVisit(incoming(), visitId) &&
-        incoming().salesmanUid == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        isTodayIst(incoming().routeDate, request.time) &&
-        isValidVisitTarget(incoming().routeId, incoming().shopId, incoming().shopLat, incoming().shopLng) && (
-          (incoming().status == 'open' &&
-            incoming().checkInAt == request.time &&
-            incoming().checkOutAt == null &&
-            getAfter(/databases/$(database)/documents/activeVisits/$(request.auth.uid)).data.visitId == visitId) ||
-          (incoming().status == 'skipped' &&
-            incoming().checkInAt == null &&
-            incoming().checkOutAt == null)
-        );
-      allow update: if isValidId(visitId) &&
-        request.resource.data.keys().size() == 32 &&
-        isValidVisitUpdate(request.resource.data, resource.data) &&
-        isValidVisitMutableFields(request.resource.data) && (
-          isAdmin() ||
-          (isActiveSalesman() && isValidSalesmanCheckout(request.resource.data, resource.data))
-        );
-      allow delete: if isValidId(visitId) && isAdmin();
+      allow create: if canCreateVisit(visitId);
+      allow update: if canUpdateVisit(visitId);
+      allow delete: if isValidId(visitId) && isAdmin() && belongsToActiveOrgOrLegacy(existing());
+    }
+
+    function canCreateActiveVisit(userId) {
+      let d = request.resource.data;
+      let vAfter = getAfter(/databases/$(database)/documents/visits/$(d.visitId)).data;
+      return isValidId(userId) &&
+        request.auth.uid == userId &&
+        isActiveUser() &&
+        belongsToActiveOrg(d) &&
+        isValidActiveVisit(d, userId) &&
+        d.startedAt == request.time &&
+        vAfter.salesmanUid == userId &&
+        vAfter.status == 'open';
     }
 
     match /activeVisits/{userId} {
-      allow get: if isValidId(userId) && isActiveUser() && (
+      allow get: if isValidId(userId) && isActiveUser() && belongsToActiveOrgOrLegacy(existing()) && (
         isAdmin() || request.auth.uid == userId
       );
-      allow list: if isAdmin();
-      allow create: if isValidId(userId) && isActiveUser() &&
-        request.auth.uid == userId &&
-        isValidActiveVisit(incoming(), userId) &&
-        incoming().startedAt == request.time &&
-        getAfter(/databases/$(database)/documents/visits/$(incoming().visitId)).data.salesmanUid == userId &&
-        getAfter(/databases/$(database)/documents/visits/$(incoming().visitId)).data.status == 'open';
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
+      allow create: if canCreateActiveVisit(userId);
       allow update: if false;
-      allow delete: if isValidId(userId) && isActiveUser() && (
+      allow delete: if isValidId(userId) && isActiveUser() && belongsToActiveOrgOrLegacy(existing()) && (
         isAdmin() ||
         (request.auth.uid == userId &&
           (!exists(/databases/$(database)/documents/visits/$(existing().visitId)) ||
@@ -615,62 +808,83 @@ service cloud.firestore {
       );
     }
 
-    match /saleEntries/{saleId} {
-      allow get: if isValidId(saleId) && isActiveUser() && (
-        isAdmin() || existing().salesmanUid == request.auth.uid
-      );
-      allow list: if isActiveUser() && (
-        isAdmin() || resource.data.salesmanUid == request.auth.uid
-      );
-      allow create: if isValidId(saleId) && isActiveUser() &&
-        isValidSaleEntry(incoming(), saleId) &&
-        incoming().id == incoming().visitId &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/visits/$(incoming().visitId)) &&
-        get(/databases/$(database)/documents/visits/$(incoming().visitId)).data.status in ['open', 'visited', 'no_sale'] &&
-        incoming().salesmanUid == get(/databases/$(database)/documents/visits/$(incoming().visitId)).data.salesmanUid &&
-        incoming().routeDate == get(/databases/$(database)/documents/visits/$(incoming().visitId)).data.routeDate &&
-        incoming().shopId == get(/databases/$(database)/documents/visits/$(incoming().visitId)).data.shopId && (
-          isAdmin() ||
-          (incoming().salesmanUid == request.auth.uid &&
-            isTodayIst(incoming().routeDate, request.time))
+    function canCreateSaleEntry(saleId) {
+      let d = request.resource.data;
+      let adm = isAdmin();
+      let vDoc = get(/databases/$(database)/documents/visits/$(d.visitId));
+      return isValidId(saleId) &&
+        (adm || isActiveSalesman()) &&
+        belongsToActiveOrg(d) &&
+        d.id == d.visitId &&
+        d.createdAt == request.time &&
+        d.updatedAt == request.time &&
+        isValidSaleEntry(d, saleId) &&
+        vDoc != null &&
+        belongsToActiveOrgOrLegacy(vDoc.data) &&
+        vDoc.data.status in ['open', 'visited', 'no_sale'] &&
+        d.salesmanUid == vDoc.data.salesmanUid &&
+        d.routeDate == vDoc.data.routeDate &&
+        d.shopId == vDoc.data.shopId && (
+          adm ||
+          (d.salesmanUid == request.auth.uid && isTodayIst(d.routeDate, request.time))
         );
-      allow update: if isValidId(saleId) && isActiveUser() &&
-        isValidSaleEntry(incoming(), saleId) &&
-        incoming().id == existing().id &&
-        incoming().visitId == existing().visitId &&
-        incoming().routeId == existing().routeId &&
-        incoming().routeName == existing().routeName &&
-        incoming().routeDate == existing().routeDate &&
-        incoming().shopId == existing().shopId &&
-        incoming().shopName == existing().shopName &&
-        incoming().shopArea == existing().shopArea &&
-        incoming().salesmanUid == existing().salesmanUid &&
-        incoming().salesmanName == existing().salesmanName &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          (existing().salesmanUid == request.auth.uid &&
-            isTodayIst(existing().routeDate, request.time) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
+    }
+
+    function canUpdateSaleEntry(saleId) {
+      let d = request.resource.data;
+      let prev = resource.data;
+      let adm = isAdmin();
+      return isValidId(saleId) &&
+        (adm || isActiveSalesman()) &&
+        belongsToActiveOrgOrLegacy(prev) &&
+        (!('organizationId' in prev) || d.organizationId == prev.organizationId) &&
+        d.id == prev.id &&
+        d.visitId == prev.visitId &&
+        d.routeId == prev.routeId &&
+        d.routeName == prev.routeName &&
+        d.routeDate == prev.routeDate &&
+        d.shopId == prev.shopId &&
+        d.shopName == prev.shopName &&
+        d.shopArea == prev.shopArea &&
+        d.salesmanUid == prev.salesmanUid &&
+        d.salesmanName == prev.salesmanName &&
+        d.createdAt == prev.createdAt &&
+        d.updatedAt == request.time &&
+        isValidSaleEntry(d, saleId) && (
+          adm ||
+          (prev.salesmanUid == request.auth.uid &&
+            isTodayIst(prev.routeDate, request.time) &&
+            d.diff(prev).affectedKeys().hasOnly([
               'product', 'quantity', 'saleAmount', 'cashAmount', 'upiAmount', 'balanceAmount',
               'remark', 'extraRemark', 'updatedAt'
             ]))
         );
-      allow delete: if isValidId(saleId) && isAdmin();
+    }
+
+    match /saleEntries/{saleId} {
+      allow get: if isValidId(saleId) && isActiveUser() && belongsToActiveOrgOrLegacy(existing()) && (
+        isAdmin() || existing().salesmanUid == request.auth.uid
+      );
+      allow list: if isActiveUser() && resource.data.organizationId == activeOrgId() && (
+        isAdmin() || resource.data.salesmanUid == request.auth.uid
+      );
+      allow create: if canCreateSaleEntry(saleId);
+      allow update: if canUpdateSaleEntry(saleId);
+      allow delete: if isValidId(saleId) && isAdmin() && belongsToActiveOrgOrLegacy(existing());
     }
 
     match /saleChangeLogs/{logId} {
-      allow get: if isValidId(logId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(logId) && isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create: if isValidId(logId) && isActiveUser() &&
         isValidSaleChangeLog(incoming(), logId) &&
+        belongsToActiveOrg(incoming()) &&
         incoming().changedByUid == request.auth.uid &&
         incoming().changedAt == request.time &&
         (incoming().changedByRole == (isAdmin() ? 'admin' : 'salesman')) && (
           isAdmin() ||
           (exists(/databases/$(database)/documents/visits/$(incoming().visitId)) &&
+            belongsToActiveOrgOrLegacy(get(/databases/$(database)/documents/visits/$(incoming().visitId)).data) &&
             get(/databases/$(database)/documents/visits/$(incoming().visitId)).data.salesmanUid == request.auth.uid &&
             isTodayIst(get(/databases/$(database)/documents/visits/$(incoming().visitId)).data.routeDate, request.time))
         );
@@ -687,6 +901,7 @@ service cloud.firestore {
     function hasValidBizCreateMeta(data, docId) {
       return isValidId(docId) &&
         data.id == docId &&
+        (!('organizationId' in data) || (isValidOrgId(data.organizationId) && data.organizationId == activeOrgId())) &&
         data.schemaVersion is int && data.schemaVersion == 1 &&
         data.createdAt == request.time &&
         data.updatedAt == request.time &&
@@ -694,16 +909,11 @@ service cloud.firestore {
         data.updatedByUid == request.auth.uid;
     }
 
-    function hasValidBizImmutableMeta(data, docId) {
-      return isValidId(docId) &&
-        data.id == docId &&
-        data.schemaVersion is int && data.schemaVersion == 1 &&
-        data.createdAt == request.time &&
-        data.createdByUid == request.auth.uid;
-    }
-
     function hasValidBizUpdateMeta(docId) {
       return isValidId(docId) &&
+        belongsToActiveOrgOrLegacy(existing()) &&
+        (!('organizationId' in existing()) || incoming().organizationId == existing().organizationId) &&
+        (!('organizationId' in incoming()) || incoming().organizationId == activeOrgId()) &&
         incoming().id == docId &&
         incoming().id == existing().id &&
         incoming().schemaVersion == existing().schemaVersion &&
@@ -717,33 +927,9 @@ service cloud.firestore {
       return val is int && val >= 0;
     }
 
-    function isPosInt(val) {
-      return val is int && val > 0;
-    }
-
-    function isBizDocStatus(val) {
-      return val in [
-        'draft', 'pending_approval', 'posted', 'partially_paid',
-        'paid', 'overdue', 'converted', 'cancelled', 'reversed'
-      ];
-    }
-
-    function isPaymentProjectionOnlyUpdate() {
-      return existing().status in ['posted', 'partially_paid', 'overdue'] &&
-        incoming().status in ['partially_paid', 'paid', 'overdue', 'reversed'] &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'paidPaise', 'balancePaise', 'status', 'updatedAt', 'updatedAtMs', 'updatedByUid'
-        ]) &&
-        isNonNegInt(incoming().paidPaise) &&
-        isNonNegInt(incoming().balancePaise) &&
-        incoming().paidPaise + incoming().balancePaise == existing().grandTotalPaise &&
-        incoming().paidPaise >= existing().paidPaise &&
-        incoming().updatedAt == request.time &&
-        incoming().updatedByUid == request.auth.uid;
-    }
-
     match /businessSettings/{docId} {
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create: if isAdmin() && docId == 'default' && hasValidBizCreateMeta(incoming(), docId) &&
         isOptionalBoundedString(incoming().businessName, 120) &&
         isOptionalBoundedString(incoming().stateCode, 4);
@@ -754,7 +940,8 @@ service cloud.firestore {
     }
 
     match /parties/{partyId} {
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create: if isAdmin() && hasValidBizCreateMeta(incoming(), partyId) &&
         incoming().type in ['customer', 'supplier', 'both'] &&
         isOptionalBoundedString(incoming().name, 140) &&
@@ -768,7 +955,8 @@ service cloud.firestore {
 
     match /items/{itemId} {
       // Purchase cost is sensitive — restrict full item documents to admin only.
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create: if isAdmin() && hasValidBizCreateMeta(incoming(), itemId) &&
         incoming().kind in ['product', 'service'] &&
         isNonNegInt(incoming().sellingPricePaise) &&
@@ -785,7 +973,8 @@ service cloud.firestore {
     }
 
     match /warehouses/{warehouseId} {
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create: if isAdmin() && hasValidBizCreateMeta(incoming(), warehouseId) &&
         isOptionalBoundedString(incoming().name, 120) &&
         incoming().active is bool;
@@ -799,7 +988,8 @@ service cloud.firestore {
       // Phase 5.6: Authoritative posted invoices & credit notes are committed strictly
       // via the trusted server (Firebase Admin SDK). Direct client SDK writes are limited
       // to Admin drafts only (status == 'draft', docNumber == '', zero paidPaise).
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create: if isAdmin() && hasValidBizCreateMeta(incoming(), docId) &&
         incoming().docType in ['quotation', 'sales_order', 'delivery_challan', 'invoice'] &&
         incoming().status == 'draft' &&
@@ -823,7 +1013,8 @@ service cloud.firestore {
 
     match /purchaseDocuments/{docId} {
       // Phase 5.6: Direct client SDK writes limited to Admin drafts only.
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create: if isAdmin() && hasValidBizCreateMeta(incoming(), docId) &&
         incoming().docType in ['purchase_order', 'purchase_receipt', 'purchase_bill'] &&
         incoming().status == 'draft' &&
@@ -847,18 +1038,21 @@ service cloud.firestore {
 
     match /payments/{paymentId} {
       // Phase 5.6: Authoritative financial receipt/payment ledger — server Admin SDK only.
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create, update, delete: if false;
     }
 
     match /expenses/{expenseId} {
       // Phase 5.6: Authoritative expense/other-income ledger — server Admin SDK only.
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create, update, delete: if false;
     }
 
     match /cashBankAccounts/{accountId} {
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create: if isAdmin() && hasValidBizCreateMeta(incoming(), accountId) &&
         incoming().kind in ['cash', 'bank', 'upi'] &&
         incoming().active is bool;
@@ -870,24 +1064,28 @@ service cloud.firestore {
 
     match /cashBankTransfers/{transferId} {
       // Phase 5.6: Authoritative contra transfer ledger — server Admin SDK only.
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create, update, delete: if false;
     }
 
     match /stockMovements/{moveId} {
       // Phase 5.6: Immutable append-only stock ledger — server Admin SDK only.
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create, update, delete: if false;
     }
 
     match /stockBalances/{balanceId} {
       // Phase 5.6: Concurrency-safe stock balance projection — server Admin SDK only.
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create, update, delete: if false;
     }
 
     match /accounts/{accountId} {
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create: if isAdmin() && hasValidBizCreateMeta(incoming(), accountId) &&
         incoming().type in ['asset', 'liability', 'equity', 'income', 'expense'] &&
         incoming().active is bool;
@@ -899,31 +1097,36 @@ service cloud.firestore {
 
     match /journalEntries/{entryId} {
       // Phase 5.6: Immutable balanced double-entry journals — server Admin SDK only.
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create, update, delete: if false;
     }
 
     match /documentSequences/{seqId} {
       // Phase 5.6: Authoritative atomic document sequence counters — server Admin SDK only.
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create, update, delete: if false;
     }
 
     match /idempotencyKeys/{keyId} {
       // Phase 5.6: Authoritative idempotency lock records — server Admin SDK only.
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create, update, delete: if false;
     }
 
     match /businessAuditLogs/{logId} {
       // Phase 5.6: Authoritative financial audit logs — server Admin SDK only.
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create, update, delete: if false;
     }
 
     match /migrationManifests/{manifestId} {
       // Phase 5.6: Non-production migration manifests — server Admin SDK only.
-      allow get, list: if isAdmin();
+      allow get: if isAdmin() && belongsToActiveOrgOrLegacy(existing());
+      allow list: if isAdmin() && resource.data.organizationId == activeOrgId();
       allow create, update, delete: if false;
     }
   }

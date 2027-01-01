@@ -1,0 +1,2108 @@
+## **Review verdict**
+
+**Phase 5.12 is a substantial implementation milestone, but it is not yet a verified live release. Phase 5.13 should close the authentication, production deployment and real-device verification gaps—not rebuild the features already implemented.**
+
+I reviewed the Phase 5.12 details you pasted against the Phase 5.11 reports and researched the current Firebase and Google Maps documentation.
+
+### **What Phase 5.12 has already implemented**
+
+| Area                   | Reported implementation                                 |
+| ---------------------- | ------------------------------------------------------- |
+| Google sign-in         | Mobile redirect, desktop popup and fallback             |
+| Authentication startup | Redirect result handling and token refresh              |
+| Admin management       | Equal Admin roles, provisioning and anti-lockout        |
+| Salesman management    | Pending approval, active, suspended and rejected states |
+| Team capacity          | 10+ Salesmen, pagination and search                     |
+| Shop creation          | Immediately active, no approval                         |
+| Google Maps            | External navigation using existing GPS coordinates      |
+| Travel modes           | Driving, two-wheeler and walking                        |
+| Audit                  | Confirmation dialogs and provisioning audit logs        |
+
+These should be preserved and verified, not independently rebuilt.
+
+### **Four important findings for the next phase**
+
+**1. Mobile Google Sign-In needs another level of verification.**
+
+Your published hostname is `karavali-field-route.ai.studio`, while the Firebase `authDomain` is `karavali-feild-route.firebaseapp.com`.
+
+Firebase's current documentation specifically warns that `signInWithRedirect()` can fail on externally hosted applications in browsers that block third-party storage. This affects modern Chrome, Firefox and Safari. Firebase requires an appropriate workaround, such as popup authentication, a transparent same-origin Auth proxy, or independently obtaining Google credentials and exchanging them with Firebase.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+1
+
+
+
+Google AI Studio publishes web applications through Cloud Run, so the next phase should investigate whether the published hostname can reach your Express server's `/__/auth/` route. Do not simply change `authDomain` to the AI Studio hostname without actually serving the Firebase authentication helper there.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+1
+
+
+
+**2. Google Maps two-wheeler navigation is valid in India, but has limitations.**
+
+Google officially supports `travelmode=two-wheeler`, and India is on its supported-country list. However, motorcycle directions are available on mobile devices in limited locations. Also, `dir_action=navigate` can produce a route preview rather than turn-by-turn guidance when the device location is unavailable or the Maps product does not support navigation.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://developers.google.com\&sz=32)
+
+developers.google.com+3
+
+
+
+**3. The provisioning workflow needs partial-failure protection.**
+
+Firebase custom claims and Firestore profile documents are separate systems. They cannot be updated as one atomic Firestore transaction. The implementation must handle a situation where the Auth claim succeeds but updating `users/{uid}` or `admins/{uid}` fails. Firebase also replaces the custom-claims object when setting claims, so existing claims must be preserved.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+1
+
+
+
+**4. The live database rollout remains unverified.**
+
+Phase 5.11 still recorded no live project inventory, no verified production backup, no Admin provisioning, no rules/index deployment and no real two-device acceptance test. Phase 5.12 reports that these live cutover checks are still pending.&#x20;
+
+Pasted markdown (2)(20261231-095538).md
+
+Pasted markdown (2)(20261231-095538).md
+
+Pasted markdown (2)(20261231-095538).md
+
+
+
+## **Next phase: Phase 5.13**
+
+
+
+Recommended milestone
+
+**Mobile Authentication Compatibility, Multi-Role Security Certification & Controlled Production Go-Live**
+
+
+
+This phase should finish the actual operational requirements: reliable sign-in, multiple Admins working on the same database, Admin-approved Salesmen, reliable external navigation, and live cross-device verification.
+
+
+
+# KARAVALI FIELD — PHASE 5.13
+
+## MOBILE AUTHENTICATION COMPATIBILITY, MULTI-ROLE SECURITY CERTIFICATION & CONTROLLED PRODUCTION GO-LIVE
+
+You are continuing the existing Karavali Field application.
+
+Phase 5.12 has implemented the principal features, but its final verdict is:
+
+`PHASE 5.12 PARTIALLY COMPLETE`
+
+The implementation reported:
+
+- Mobile-safe Google Sign-In using redirect authentication.
+- Desktop popup sign-in with fallback.
+- Firebase redirect-result handling and ID token refresh.
+- Multiple equally privileged Admins.
+- Secure Admin provisioning.
+- Last-active-Admin anti-lockout safeguards.
+- Separate Admin and Salesman interfaces.
+- Admin approval for new Salesman accounts.
+- 10+ Salesman capacity without a fixed limit.
+- Immediate active shop creation without shop approval.
+- Google Maps external navigation using existing GPS coordinates.
+- Driving, two-wheeler and walking travel modes.
+- Provisioning audit logs and confirmation dialogs.
+- Updated architecture, permission and onboarding documentation.
+
+Phase 5.12 also reported passing local code checks, Auth Emulator tests, unit tests and desktop/mobile Chromium E2E.
+
+However, these acceptance items remain unverified:
+
+- Full real Firestore Emulator certification.
+- Live Multi-Admin operational parity.
+- Live cross-device synchronisation.
+- Live Salesman onboarding and shop creation.
+- Physical Android Google Maps handoff.
+- Physical iOS Google Maps handoff.
+- Production Firebase rules and index deployment.
+- Actual live Admin provisioning.
+- Published application authentication verification.
+
+Your objective is to close these gaps.
+
+**Do not restart the application from scratch. Audit the Phase 5.12 implementation, preserve working code and fix only real gaps.**
+
+This phase is a release-readiness and operational-certification milestone, not an unrelated feature-development phase.
+
+---
+
+# 1. PROJECT IDENTITY AND SAFETY BOUNDARIES
+
+Application:
+
+Karavali Field
+
+Tagline:
+
+Every galli. Every rupee.
+
+Primary published URL:
+
+`https://karavali-field-route.ai.studio`
+
+Intended production Firebase project:
+
+`karavali-feild-route`
+
+Firebase Authentication domain currently supplied:
+
+`karavali-feild-route.firebaseapp.com`
+
+Previous production Firebase project:
+
+`karavali-feild`
+
+Local Emulator project:
+
+`demo-karavali-feild`
+
+Forbidden Firebase project:
+
+`kinetic-surface-v4flp`
+
+Keep the following environment variables:
+
+```
+KARAVALI_EMULATOR_PROJECT_ID=demo-karavali-feild
+EMO_PROJECT_ID=demo-karavali-feild
+
+KARAVALI_TRUSTED_POST_MODE=live_disabled
+```
+
+Admin provisioning has a separate configuration boundary:
+
+```
+KARAVALI_ADMIN_PROVISIONING_MODE=disabled
+KARAVALI_ADMIN_PROJECT_ID=karavali-feild-route
+```
+
+The Admin provisioning mode may be enabled independently only after its security and hosting requirements have been verified and the owner explicitly authorises it.
+
+Enabling Admin provisioning must NEVER enable Business Suite financial posting.
+
+## Mandatory project restrictions
+
+| Project               | Permitted use                                        |
+| --------------------- | ---------------------------------------------------- |
+| demo-karavali-feild   | Local Auth and Firestore Emulator tests              |
+| karavali-feild-route  | Intended live target, subject to owner authorisation |
+| karavali-feild        | Read-only inventory only                             |
+| kinetic-surface-v4flp | Permanently forbidden                                |
+
+Do not connect to or write to the previous production project.
+
+Do not use the forbidden project.
+
+Do not migrate data automatically.
+
+Do not deploy live Firestore rules or indexes without approval.
+
+Do not activate live financial posting.
+
+Do not commit service-account JSON files, private keys, ID tokens or OAuth secrets.
+
+---
+
+# 2. PRESERVE THE EXISTING ARCHITECTURE
+
+Existing stack:
+
+- React 19
+- TypeScript
+- Vite 8
+- Express
+- Node.js 22
+- Firebase Authentication
+- Cloud Firestore
+- Firebase Admin SDK
+- MapLibre GL JS
+- OpenFreeMap
+- OpenStreetMap
+- Apache ECharts
+- xlsx
+- PWA
+- English, Kannada and Hindi translations
+
+Existing application modules:
+
+- Admin Dashboard.
+- Salesman Dashboard.
+- Shop Directory.
+- Shop creation and editing.
+- Map and GPS location picker.
+- Route management.
+- Today's Route.
+- Visits and Check-in/Check-out.
+- Sales entries.
+- Team Management.
+- Admin provisioning.
+- Salesman approval.
+- Business Suite.
+- Inventory.
+- Accounting.
+- System Diagnostics.
+
+Existing repositories:
+
+- BusinessRepository.
+- PreviewBusinessRepository.
+- FirestoreBusinessRepository.
+
+Existing server modules:
+
+- Firebase Admin SDK integration.
+- Authentication middleware.
+- Trusted posting service.
+- Salesman read APIs.
+- Admin provisioning service.
+- Express trusted API.
+
+Preserve all existing application logic that passes verification.
+
+Do not introduce:
+
+- Supabase.
+- PostgreSQL.
+- ERPNext.
+- Frappe.
+- Another backend.
+- A duplicate stock ledger.
+- A duplicate accounting system.
+- Paid mapping services.
+- Google Maps SDKs.
+- Google Places API.
+- Google Directions API.
+- Unnecessary npm dependencies.
+
+Preserve:
+
+- All `beatadda_*` storage keys.
+- All 16 `beatadda_preview_biz_*` keys.
+- `karavali_biz_env_mode`.
+- Existing offline queue v2.
+- Existing Firestore document identities.
+- Existing organisation ID conventions.
+- Existing account and role schemas.
+
+---
+
+# 3. WORKSTREAM A — SOURCE-CODE BASELINE AUDIT
+
+Start by reviewing the real Phase 5.12 source code.
+
+Do not rely solely on the previous report.
+
+Inspect:
+
+### Authentication
+
+- `src/firebase.ts`
+- Auth initialization.
+- Google Sign-In handlers.
+- `signInWithRedirect`.
+- `signInWithPopup`.
+- `getRedirectResult`.
+- `onAuthStateChanged`.
+- Token refresh logic.
+- Login error handling.
+- Authentication loading states.
+
+### Roles and permissions
+
+- `src/App.tsx`
+- `src/server/authMiddleware.ts`
+- `src/server/adminProvisioningService.ts`
+- `src/server/trustedApp.ts`
+- `src/utils/organization.ts`
+- `src/components/TeamView.tsx`
+- `src/components/SystemDiagnosticsPanel.tsx`
+- `src/components/SalesmanDistributorView.tsx`
+- Relevant team-management utilities.
+
+### Navigation
+
+- `src/utils/googleMapsNavigation.ts`
+- `src/components/GoogleMapsNavButton.tsx`
+- `src/components/ShopMap.tsx`
+- `src/components/RouteMaps.tsx`
+- `src/components/TodayRouteView.tsx`
+- `src/components/RoutesAdminView.tsx`
+- `src/components/RouteFormModal.tsx`
+- `src/components/VisitActionModal.tsx`
+- `src/components/SettingsView.tsx`
+
+### Firestore and deployment
+
+- `firestore.rules`
+- `firestore.indexes.json`
+- `firebase.json`
+- `src/repositories/firestoreBusinessRepository.ts`
+- `src/server/firebaseAdmin.ts`
+- Cloud Run deployment configuration.
+- `.github/workflows/ci.yml`
+- Existing Emulator test runner.
+- Existing production inventory and migration tools.
+
+### Documentation
+
+Inspect:
+
+- `PHASE_5_12_FINAL_REPORT.md`
+- `docs/architecture/ROLE_AND_PERMISSION_MODEL.md`
+- `docs/architecture/GOOGLE_MAPS_NAVIGATION.md`
+- `docs/operations/TEAM_ONBOARDING_AND_ADMIN_MANAGEMENT.md`
+- Phase 5.11 go-live runbook.
+- Existing Phase 5.11 index audit.
+- Existing Phase 5.11 migration dry-run instructions.
+
+Create:
+
+`PHASE_5_13_BASELINE_AUDIT.md`
+
+Document:
+
+1. Actual Phase 5.12 implementation.
+2. Current Firebase project identity.
+3. Authentication implementation.
+4. Admin role enforcement.
+5. Salesman lifecycle.
+6. Shop creation behaviour.
+7. Google Maps navigation implementation.
+8. Existing tests and their runtime boundaries.
+9. Live production status.
+10. Actual remaining blockers.
+
+Do not report a test as passing simply because the related file exists.
+
+---
+
+# 4. WORKSTREAM B — CRITICAL MOBILE GOOGLE SIGN-IN COMPATIBILITY
+
+This is one of the highest-priority tasks.
+
+Phase 5.12 changed authentication to:
+
+- Mobile, touch and narrow viewports: redirect-based sign-in.
+- Desktop: popup sign-in.
+- Desktop popup blocked: redirect fallback.
+- Redirect result resolved during startup.
+- ID token refreshed before rendering authenticated application content.
+
+This is a good architectural direction only if the actual hosting environment supports the redirect flow.
+
+## 4.1 The existing hosting and Firebase domain mismatch
+
+The published application hostname is:
+
+`karavali-field-route.ai.studio`
+
+The Firebase Auth domain is:
+
+`karavali-feild-route.firebaseapp.com`
+
+These are different origins.
+
+Firebase's current official documentation explains that the Authentication JavaScript SDK uses a cross-origin authentication iframe and that this can fail in browsers that block third-party storage.
+
+Firebase requires a suitable workaround for externally hosted web applications.
+
+Official documentation:
+
+[https://firebase.google.com/docs/auth/web/redirect-best-practices](https://firebase.google.com/docs/auth/web/redirect-best-practices)
+
+Supported approaches documented by Firebase include:
+
+1. Use `signInWithPopup()`.
+2. Transparently reverse-proxy Firebase Auth helper requests through the application's own domain.
+3. Self-host Firebase authentication helper files.
+4. Obtain the identity provider credential independently and exchange it through `signInWithCredential()`.
+
+Do not assume that choosing redirect authentication for mobile automatically makes it mobile-safe.
+
+## 4.2 Investigate the actual Google AI Studio hosting architecture
+
+Google AI Studio publishes web applications through Cloud Run.
+
+Inspect the actual deployment architecture and determine whether requests to:
+
+```
+https://karavali-field-route.ai.studio/__/auth/*
+```
+
+are routed to the same Express server that runs the application.
+
+Do not assume the `.ai.studio` hostname is a normal Firebase Hosting domain.
+
+Do not modify `authDomain` blindly.
+
+## 4.3 Preferred solution when supported by the real hosting path
+
+If the published hostname routes requests to the existing Express/Cloud Run server, evaluate Firebase's transparent reverse-proxy approach.
+
+The intended concept is:
+
+```
+https://karavali-field-route.ai.studio/__/auth/*
+             |
+             v
+Existing Express / Cloud Run server
+             |
+             v
+https://karavali-feild-route.firebaseapp.com/__/auth/*
+```
+
+The proxy must:
+
+- Preserve the entire `/__/auth/` path.
+- Preserve GET and POST methods.
+- Preserve required request bodies.
+- Preserve required query parameters.
+- Forward correct content types.
+- Return the upstream response without redirecting the browser to another origin.
+- Avoid caching authentication responses.
+- Avoid logging OAuth codes, authentication data or sensitive query strings.
+- Accept only the exact configured Firebase Auth upstream.
+- Not become an open proxy.
+- Not expose arbitrary URL forwarding.
+
+Do not run the route after SPA fallback.
+
+Register the authentication proxy before routes that could intercept `/__/auth/*`.
+
+If this method is selected:
+
+1. Configure the correct app-host `authDomain` only after the reverse proxy is operational.
+2. Update the relevant Google OAuth authorised redirect URI.
+3. Ensure the new Firebase Authentication authorized domain is configured.
+4. Test the complete Google redirect flow.
+5. Verify `/__/auth/handler` and other required Firebase helper routes.
+6. Test both first-time sign-in and returning-user sign-in.
+
+The updated OAuth redirect URI must use the exact application hostname and correct `/__/auth/handler` path.
+
+Do not perform Firebase Console changes automatically without authorisation.
+
+## 4.4 If the AI Studio hostname cannot serve the proxy
+
+Do not pretend the reverse proxy works.
+
+Select a different officially supported approach compatible with the real publishing environment.
+
+Preferred alternatives to investigate:
+
+- Firebase `signInWithPopup()` with a real mobile browser user gesture.
+- Google Identity Services with Firebase `signInWithCredential()`, if appropriate and properly secured.
+- A controlled hosting/domain architecture that can reliably proxy Firebase Auth helpers.
+
+Do not switch to a different authentication architecture simply for convenience.
+
+Do not add a Google API key as a workaround.
+
+Do not use undocumented redirect tricks.
+
+Do not use a randomly selected authentication domain.
+
+Avoid self-hosting the Firebase helper assets unless reverse proxying is genuinely infeasible. If helper files must be self-hosted, document their update and compatibility maintenance process, including Firebase's current helper-file changes.
+
+## 4.5 Popup fallback correction
+
+Inspect the current behaviour for:
+
+- `auth/popup-blocked`
+- `auth/popup-closed-by-user`
+
+A blocked popup may justify a fallback.
+
+However, when the user deliberately closes a popup, do not unexpectedly start a second authentication redirect without clear user intent.
+
+Treat intentional cancellation as a cancellation state and offer an explicit retry.
+
+No duplicate sign-in operations.
+
+No infinite popup/redirect retry loop.
+
+Only use redirect fallback if the redirect path has been certified for the current host.
+
+## 4.6 Authentication startup state machine
+
+Audit the existing redirect startup implementation.
+
+The application must have well-defined states:
+
+```
+INITIALISING
+    |
+    v
+CHECKING REDIRECT RESULT
+    |
+    +----> AUTHENTICATED
+    |
+    +----> UNAUTHENTICATED
+    |
+    +----> AUTH ERROR
+```
+
+Requirements:
+
+- `getRedirectResult(auth)` is resolved through a controlled single startup flow.
+- `onAuthStateChanged` and redirect-result resolution do not race into conflicting UI states.
+- The login screen must not appear prematurely while a valid redirect result is still being resolved.
+- A delayed redirect must not silently be discarded.
+- Offline startup must not hang indefinitely.
+- A bounded timeout must not hide genuine authentication errors.
+- A timed-out redirect must not leave an unresolved promise capable of performing a duplicate sign-in later.
+- Token refresh occurs when the authenticated user is actually available.
+- Do not repeatedly force-refresh tokens unnecessarily.
+- Return a clear error state for each `auth/*` failure.
+
+Ensure users can sign in, refresh the page, close the browser and reopen the PWA without getting stuck in an authentication loop.
+
+## 4.7 Browser and device acceptance
+
+Test:
+
+### Android
+
+- Chrome.
+- Chrome installed PWA.
+- Samsung Internet, where available.
+- Google account selection.
+- First-time Google sign-in.
+- Existing account sign-in.
+- Redirect return.
+- App reload after authentication.
+
+### iOS
+
+- Safari.
+- Installed PWA.
+- Google account selection.
+- Intelligent Tracking Prevention behaviour.
+- Return from redirect.
+- Session persistence.
+- Logout and sign-in again.
+
+### Desktop
+
+- Chrome.
+- Edge.
+- Firefox.
+- Popup allowed.
+- Popup blocked.
+- Popup deliberately closed.
+- Redirect fallback where appropriate.
+
+Playwright browser emulation is not sufficient proof of all these physical browser behaviours.
+
+Record the actual devices and outcomes.
+
+---
+
+# 5. WORKSTREAM C — MULTIPLE EQUAL ADMIN ACCOUNTS
+
+This is a core business requirement.
+
+Karavali Field has ONE distributor organisation.
+
+Organisation ID:
+
+`org_karavali_default`
+
+Any number of active Admins may belong to the same organisation.
+
+There is no special:
+
+- First Admin.
+- Primary Admin.
+- Founder Admin.
+- Owner-only Admin.
+- Secondary Admin.
+
+All active Admins share the same operational and organisation management authority.
+
+## 5.1 Admin access
+
+Both Admin A and Admin B must have identical permission to:
+
+- All organisation shops.
+- All routes.
+- All visit records.
+- All Salesmen.
+- All sale entries.
+- All Daily Closeouts.
+- All shop histories.
+- All organisation-level reports.
+- All products.
+- All parties.
+- All suppliers.
+- All warehouses.
+- All inventory records.
+- All Business Suite data.
+- All permitted accounting reports.
+- All organisation settings.
+- Team management.
+- Admin provisioning.
+- Salesman approval.
+- System Diagnostics.
+- Audit history.
+
+Admin visibility must not depend on document creator UID.
+
+`createdByUid` remains an audit and attribution field.
+
+It is not an organisation-wide access restriction.
+
+Admin A must see records created by Admin B.
+
+Admin B must see records created by Admin A and Salesmen.
+
+## 5.2 Admin UI parity
+
+Audit the entire interface for hidden owner or creator-only controls.
+
+Search for:
+
+- `ownerUid`
+- `isOwner`
+- `primaryAdmin`
+- `firstAdminUid`
+- `createdByUid === currentUser.uid`
+- Email-specific permissions
+- UID-specific feature flags
+- Admin screens conditional on the original creator
+
+Remove any unintended restriction.
+
+Both Admins must see the same:
+
+- Navigation items.
+- Dashboard widgets.
+- Management tabs.
+- Team controls.
+- Report pages.
+- Business Suite modules.
+- Settings.
+- System Diagnostics.
+
+The existing anti-lockout protections are allowed and required. They are safeguards, not evidence of different ordinary Admin roles.
+
+## 5.3 Server-side Admin role proof
+
+An active Admin must meet all authoritative conditions:
+
+1. Verified Firebase Auth identity.
+2. Custom claim `role: admin`.
+3. Matching `organizationId`.
+4. Active `admins/{uid}` document.
+5. Active `users/{uid}` profile.
+6. Correct account status.
+
+No local UI role can override these checks.
+
+No request-body `role` or `actorUid` can grant privileges.
+
+All backend endpoints independently enforce Admin and organisation membership.
+
+---
+
+# 6. WORKSTREAM D — SECURE ADMIN PROVISIONING AND LAST-ADMIN PROTECTION
+
+Phase 5.12 added:
+
+- Separate `KARAVALI_ADMIN_PROVISIONING_MODE`.
+- `KARAVALI_ADMIN_PROJECT_ID`.
+- Admin provisioning endpoint.
+- Profile and claim preservation.
+- Audit logging.
+- Self-demotion protection.
+- Last-active-Admin HTTP 409 safeguard.
+
+Audit this implementation directly.
+
+## 6.1 Independent provisioning mode
+
+Keep these boundaries separate:
+
+```
+KARAVALI_ADMIN_PROVISIONING_MODE=disabled
+KARAVALI_ADMIN_PROJECT_ID=karavali-feild-route
+
+KARAVALI_TRUSTED_POST_MODE=live_disabled
+```
+
+The Admin provisioning mode may be enabled independently.
+
+It must never activate:
+
+- Trusted financial posting.
+- Business Suite financial commits.
+- Payments.
+- Stock ledger mutations.
+- Journal entries.
+- Live invoice posting.
+
+When Admin provisioning is disabled, return the documented provisioning-specific 503.
+
+When provisioning is enabled, every request must still authenticate and authorise the caller.
+
+## 6.2 Cloud Run identity
+
+Inspect the current Cloud Run service identity.
+
+If production Admin provisioning requires an attached service account:
+
+- Use a dedicated service identity.
+- Grant only necessary Firebase Authentication and Firestore permissions.
+- Do not use Owner or Editor roles merely for convenience.
+- Do not create downloaded private JSON keys.
+- Use Application Default Credentials.
+- Explicitly restrict the project to `karavali-feild-route`.
+- Record the required IAM permissions in the operational runbook.
+
+No production IAM changes without owner approval.
+
+## 6.3 Admin promotion lifecycle
+
+Any active same-organisation Admin can promote an eligible existing Salesman to Admin.
+
+The process must:
+
+1. Verify the current Admin token.
+2. Verify the current Admin profile.
+3. Resolve the target Firebase Auth UID.
+4. Verify the target belongs to the same organisation.
+5. Prevent cross-organisation promotion.
+6. Preserve unrelated Firebase custom claims.
+7. Set `role: admin`.
+8. Set the organisation ID.
+9. Update `users/{uid}`.
+10. Create/update `admins/{uid}`.
+11. Write an immutable audit entry.
+12. Verify every resulting state.
+13. Require target token refresh.
+
+Do not permit self-promotion.
+
+## 6.4 Important distributed update limitation
+
+Firebase Authentication custom claims and Firestore profile records are separate services.
+
+Do not describe the whole Auth + Firestore role change as one atomic transaction.
+
+A Firestore transaction cannot atomically commit a Firebase Auth custom-claim update.
+
+Implement a recoverable, idempotent provisioning state machine.
+
+For example:
+
+```
+REQUEST RECEIVED
+      |
+      v
+VALIDATE ACTOR AND TARGET
+      |
+      v
+PREPARE PROVISIONING OPERATION
+      |
+      v
+UPDATE FIREBASE AUTH CLAIMS
+      |
+      v
+UPDATE FIRESTORE USER AND ADMIN RECORDS
+      |
+      v
+VERIFY ALL THREE LAYERS
+      |
+      v
+MARK COMPLETE
+```
+
+If any step fails:
+
+- Do not mark the user active as an Admin prematurely.
+- Record the incomplete provisioning state.
+- Return a useful error.
+- Keep the user fail-closed.
+- Permit safe idempotent retry.
+- Preserve a recovery audit record.
+- Do not create conflicting Admin and Salesman records.
+
+The existing Account Provisioning Incomplete diagnostic should explain the exact failed layer.
+
+## 6.5 Last-active-Admin concurrent safeguard
+
+The current report says the application prevents the last Admin from being demoted or suspended.
+
+Verify more than a sequential test.
+
+Test concurrent operations:
+
+- Admin A attempts to demote Admin B.
+- Admin B simultaneously attempts to demote Admin A.
+- Two Admins concurrently attempt to suspend another Admin.
+- Two promotion/revocation operations overlap.
+
+The implementation must not permit the organisation to end with zero active Admins.
+
+Use an appropriate serialising Firestore transaction and shared organisation-level concurrency control.
+
+Every Admin membership mutation must participate in the same concurrency boundary.
+
+If a control document or counter is required, integrate it consistently with the existing schema, rules, collection registry and migration tooling.
+
+Do not rely on two independent client-side `activeAdminCount` checks.
+
+Firestore transactions provide serializable isolation, but competing operations must actually contend on the relevant shared state.
+
+Official reference:
+
+[https://firebase.google.com/docs/firestore/transaction-data-contention](https://firebase.google.com/docs/firestore/transaction-data-contention)
+
+## 6.6 Revocation correctness
+
+The Phase 5.12 implementation revokes refresh tokens after security-sensitive changes.
+
+Remember that Firebase ID tokens may remain valid until their natural expiry, up to approximately one hour, unless revocation is checked.
+
+Therefore:
+
+- Server middleware must verify revoked tokens using `verifyIdToken(token, true)`.
+- Firestore rules must check authoritative active profile/role records.
+- Deactivated Admin directory records must not continue to grant access.
+- Suspended or rejected Salesmen must not retain operational access.
+- Clients must sign out or reauthenticate when told their session is revoked.
+
+Official reference:
+
+[https://firebase.google.com/docs/auth/admin/manage-sessions](https://firebase.google.com/docs/auth/admin/manage-sessions)
+
+---
+
+# 7. WORKSTREAM E — SALESMAN APPROVAL AND OPERATIONAL LIFECYCLE
+
+Salesmen are different from Admins.
+
+They have their own mobile-oriented field-operations interface.
+
+At least ten Salesmen must be supported. There must be no hard-coded maximum of ten.
+
+The existing pagination, search and filtering must remain.
+
+## 7.1 Registration
+
+New non-Admin sign-ins are treated as prospective Salesmen.
+
+Expected state:
+
+```
+{
+  "role": "salesman",
+  "active": false,
+  "accountStatus": "pending_approval",
+  "organizationId": "org_karavali_default"
+}
+```
+
+Adapt to the existing authoritative schema rather than creating competing fields.
+
+The pending profile must be created safely.
+
+The user must not be able to create an active account or grant themselves an Admin role.
+
+A pending Salesman may see only:
+
+- Their own account status.
+- Their own allowed onboarding details.
+- A Waiting for Admin Approval screen.
+- A safe refresh/status action.
+
+They must not access:
+
+- Shops.
+- Routes.
+- Visits.
+- Sales.
+- Stock.
+- Team management.
+- Admin reports.
+- Business Suite.
+
+## 7.2 Admin approval
+
+Any active Admin in the organisation can approve a pending Salesman.
+
+Approval requires:
+
+- Explicit confirmation.
+- Correct user identity.
+- Correct organisation membership.
+- Valid Firebase Auth user.
+- Non-disabled Auth account.
+- No conflicting Admin record.
+
+The server must update:
+
+- Firebase Auth custom claim.
+- `users/{uid}`.
+- Salesman account status.
+- Active state.
+- Organisation membership.
+- Approval metadata.
+- Immutable audit log.
+
+Preserve existing custom claims.
+
+Use the same recoverable role-transition pattern described in Workstream D.
+
+## 7.3 Salesman status lifecycle
+
+Preserve:
+
+```
+PENDING_APPROVAL
+       |
+       | Admin approves
+       v
+ACTIVE
+       |
+       | Admin suspends
+       v
+SUSPENDED
+```
+
+Rejected users remain rejected until an authorised Admin explicitly reactivates or reconsiders them.
+
+No pending, suspended or rejected user may use Salesman operational APIs.
+
+## 7.4 Team capacity
+
+The user plans at least ten Salesmen.
+
+Keep the existing design:
+
+- Pagination at 10 per page.
+- Live search.
+- Active filter.
+- Pending filter.
+- Suspended filter.
+- Rejected filter.
+
+Verify with:
+
+- 11 synthetic Salesmen.
+- 21 synthetic Salesmen.
+- More than two pagination pages.
+- Search across pages.
+- Status changes.
+- Simultaneous Admin review.
+
+Do not create a limit of ten.
+
+## 7.5 Separate Salesman interface
+
+Preserve the distinct Salesman workspace.
+
+It should include the existing functional areas:
+
+- My Dashboard.
+- Today's Route.
+- My Shops.
+- Add Shop.
+- Check-in / Check-out.
+- New Invoice.
+- My Sales.
+- My Stock.
+- Collections.
+- Returns.
+- Daily Summary.
+- Profile.
+
+Do not expose Admin Team Management or unrestricted Business Suite navigation.
+
+---
+
+# 8. WORKSTREAM F — SHOPS MUST NEVER REQUIRE APPROVAL
+
+This requirement remains permanent.
+
+Admin account approval and Salesman account approval are separate from shop creation.
+
+**An approved active Salesman can add a shop without waiting for an Admin.**
+
+Both active Admins and active Salesmen can create shops.
+
+Shop creation requirements:
+
+- Shop name.
+- Valid GPS coordinates.
+- Organisation ID.
+- Valid route.
+- Creator UID.
+- Creation timestamp.
+- Immediate `status: active`.
+
+Admin can create in any valid organisation route.
+
+Salesman can create only in an assigned route.
+
+Do not reintroduce:
+
+- Pending shop queue.
+- Rejected shop queue.
+- Approve Shop.
+- Reject Shop.
+- Submit for approval.
+
+Preserve the existing nearby duplicate warning.
+
+Existing legacy shop records must not disappear merely because their historical status is different.
+
+Do not run a live status migration without a reviewed plan.
+
+Verify:
+
+1. Admin A creates a shop.
+2. Admin B sees it.
+3. Salesman creates a shop on an assigned route.
+4. The shop is active immediately.
+5. Both Admins see it.
+6. Assigned Salesmen see it.
+7. Unassigned Salesmen remain blocked.
+
+All these reads must use the intended live Firestore database during the final live acceptance test.
+
+---
+
+# 9. WORKSTREAM G — GOOGLE MAPS NAVIGATION CERTIFICATION
+
+Phase 5.12 already implemented:
+
+`src/utils/googleMapsNavigation.ts`
+
+and:
+
+`src/components/GoogleMapsNavButton.tsx`
+
+Preserve them.
+
+Do not rebuild the mapping system.
+
+## 9.1 Keep OpenStreetMap as the application map
+
+Continue using:
+
+- MapLibre GL JS.
+- OpenStreetMap.
+- OpenFreeMap.
+
+for all in-app mapping and location display.
+
+Google Maps remains an external navigation handoff.
+
+Do not add Google Maps SDKs or paid APIs.
+
+## 9.2 Existing coordinates
+
+Use the shop's existing Firestore coordinates.
+
+Do not geocode them again.
+
+Do not store a duplicate Google Maps coordinate.
+
+Preserve the exact stored precision.
+
+Support all existing input forms:
+
+- `{ lat, lng }`.
+- `{ latitude, longitude }`.
+- Firestore GeoPoint.
+- GeoJSON `[longitude, latitude]`.
+
+Google Maps Directions expects:
+
+`latitude,longitude`
+
+GeoJSON uses:
+
+`[longitude, latitude]`
+
+Use the existing helper functions and verify both directions.
+
+Do not silently swap invalid coordinates.
+
+## 9.3 Existing navigation URL
+
+Preserve the universal Maps URL structure:
+
+```
+https://www.google.com/maps/dir/?api=1&destination=LATITUDE%2CLONGITUDE&travelmode=driving&dir_action=navigate
+```
+
+Parameters:
+
+- `api=1`.
+- Destination from the saved GPS point.
+- Travel mode from user preference.
+- `dir_action=navigate`.
+- No explicit origin, allowing Google Maps to use device location when available.
+
+Do not add a Google API key.
+
+Do not integrate Google Maps Routes API.
+
+Do not integrate Places API.
+
+Do not add billing dependencies.
+
+Google Maps URLs are universal and can open the native application or browser.
+
+Official reference:
+
+[https://developers.google.com/maps/documentation/urls/get-started](https://developers.google.com/maps/documentation/urls/get-started)
+
+## 9.4 Turn-by-turn limitations
+
+Do not promise that the URL always starts turn-by-turn guidance.
+
+Google documents that `dir_action=navigate` can display route preview when:
+
+- Device location is unavailable.
+- The origin is unavailable.
+- The browser or Maps product does not support turn-by-turn navigation.
+
+The app must describe the action as opening Google Maps navigation/directions rather than promising that every web browser starts voice navigation immediately.
+
+## 9.5 Two-wheeler mode
+
+Keep the existing travel modes:
+
+- Driving.
+- Two-wheeler.
+- Walking.
+
+The exact two-wheeler parameter is:
+
+`travelmode=two-wheeler`
+
+This refers to a motorized two-wheeler, not a bicycle.
+
+India is listed by Google as a supported country for two-wheeler routing.
+
+However, Google's own documentation says two-wheeler directions are only available on mobile devices and in limited locations.
+
+Therefore:
+
+- Preserve the two-wheeler preference.
+- Test on real Android and iOS handsets.
+- Do not assume identical desktop behaviour.
+- If Google Maps cannot provide the mode for that location/device, clearly explain that Google Maps may fall back to standard directions.
+- Do not silently map two-wheeler to bicycling.
+
+References:
+
+[https://developers.google.com/maps/documentation/urls/get-started](https://developers.google.com/maps/documentation/urls/get-started)
+
+[https://developers.google.com/maps/documentation/routes/coverage-two-wheeled](https://developers.google.com/maps/documentation/routes/coverage-two-wheeled)
+
+[https://support.google.com/maps/answer/11473680](https://support.google.com/maps/answer/11473680)
+
+## 9.6 Navigation interface
+
+Verify every existing placement:
+
+- Shop Directory cards.
+- Shop detail.
+- Shop Add/Edit screen.
+- Shop map popup.
+- Today's Route header.
+- Today's Route stop cards.
+- Admin Route cards.
+- Admin Route Builder.
+- Visit Check-in/Check-out modal.
+
+Retain native anchor handling:
+
+`target="_blank"` and `rel="noopener noreferrer"`.
+
+Avoid `window.open()` from delayed asynchronous callbacks.
+
+If GPS is missing, disable the action and show:
+
+`Location unavailable — add or update the shop's GPS position first.`
+
+## 9.7 Next-stop behaviour
+
+Audit the current Next Stop logic.
+
+Verify that it:
+
+- Identifies the actual next eligible stop.
+- Does not navigate to completed stops.
+- Does not navigate to skipped or cancelled stops.
+- Does not navigate to a shop without valid coordinates.
+- Shows a sensible empty state when the route has no remaining eligible stops.
+
+Do not claim to optimise the entire distributor route.
+
+The user's existing route order remains the business stop order.
+
+Google Maps handles the selected destination.
+
+## 9.8 Physical device testing
+
+Required:
+
+### Android
+
+- Chrome browser.
+- Google Maps installed.
+- Karavali Field PWA.
+- Driving.
+- Two-wheeler.
+- Walking.
+- Current GPS available.
+- GPS unavailable.
+- Missing destination coordinates.
+
+### iOS
+
+- Safari.
+- Google Maps app installed.
+- Google Maps app unavailable.
+- PWA.
+- Driving and walking.
+- Route preview fallback.
+
+### Desktop
+
+- Chrome.
+- Edge.
+- Firefox.
+- External tab opens.
+- Correct destination coordinates.
+- Missing GPS behaviour.
+
+Record the real outcome for every test.
+
+Chromium E2E does not count as physical-device navigation certification.
+
+---
+
+# 10. WORKSTREAM H — AUTHORIZED FIREBASE IDENTITY AND LIVE ADMIN PROVISIONING
+
+The intended production project is:
+
+`karavali-feild-route`
+
+The previous project remains read-only.
+
+The initial Admin accounts must be correctly provisioned in the intended project.
+
+The existing Phase 5.11 provisioning CLI is reported as:
+
+`scripts/provision-live-admins.mjs`
+
+Phase 5.12 documentation contains another reference:
+
+`scripts/provision-admin-user.mjs`
+
+Audit the actual repository.
+
+Determine which scripts actually exist.
+
+Choose one canonical production Admin bootstrap path.
+
+Update all documentation to use that same script and its real flags.
+
+Do not invent a script path or command.
+
+## 10.1 Initial Admin bootstrap
+
+A new organisation may not yet have a provisioned Admin able to use the in-app Admin provisioning endpoint.
+
+Use a controlled owner-authorised initial bootstrap.
+
+The bootstrap must:
+
+- Use ADC.
+- Target only `karavali-feild-route`.
+- Accept exact Firebase Auth UIDs.
+- Verify target accounts exist.
+- Preserve existing claims.
+- Create the required user/Admin records.
+- Verify all three layers.
+- Write safe audit metadata.
+- Be dry-run by default.
+- Require explicit `--apply` and project confirmation.
+
+Do not invent account emails or UIDs.
+
+Do not reuse UIDs from the previous Firebase project.
+
+## 10.2 Provision both initial Admins
+
+For each approved Admin:
+
+- Firebase Auth user exists.
+- Auth account active.
+- Correct target UID.
+- Custom claim `role: admin`.
+- Custom claim `organizationId: org_karavali_default`.
+- `users/{uid}` active.
+- `admins/{uid}` active.
+- Organisation IDs agree.
+
+After provisioning, require each user to refresh:
+
+`currentUser.getIdToken(true)`
+
+Verify the result through System Diagnostics.
+
+## 10.3 Enable in-app provisioning separately
+
+Only when:
+
+- An initial active Admin exists.
+- Cloud Run Admin SDK credentials are available through its attached service identity.
+- Least-privilege IAM is configured.
+- Admin endpoint authentication is verified.
+- The target project restriction works.
+
+Then, with separate owner approval, enable:
+
+```
+KARAVALI_ADMIN_PROVISIONING_MODE=live_enabled
+KARAVALI_ADMIN_PROJECT_ID=karavali-feild-route
+```
+
+Do not enable:
+
+```
+KARAVALI_TRUSTED_POST_MODE=live
+```
+
+The financial posting mode remains disabled.
+
+---
+
+# 11. WORKSTREAM I — COMPLETE FIRESTORE EMULATOR AND CI CERTIFICATION
+
+Phase 5.12 reports that the eight-step Firestore Emulator suite was blocked locally by missing Java JDK 25+.
+
+The report says the suite runs in CI, but do not treat the existence of `.github/workflows/ci.yml` as proof that CI passed.
+
+Run or inspect an actual GitHub Actions execution.
+
+Use:
+
+- Node.js 22.
+- Temurin/OpenJDK 25+.
+- Firebase Auth Emulator.
+- Cloud Firestore Emulator.
+- Project `demo-karavali-feild`.
+- Loopback-only Emulator hosts.
+
+Run:
+
+```
+npm ci
+npm run lint
+npm run build
+npm run rules:lint
+npm run test:unit
+npm run test:auth-emulator
+npm run test:e2e
+npm run test:emulator
+```
+
+The complete eight-step Emulator suite must certify:
+
+1. Auth Emulator.
+2. Firestore Security Rules.
+3. Multi-Admin and Multi-Salesman rules.
+4. Business transaction integration.
+5. Trusted Auth + Firestore server E2E.
+6. Eighteen-collection JSON backup/restore.
+7. Twenty-eight-collection export/import.
+8. Remaining integrated safety and migration verification.
+
+Inspect the actual runner and ensure that all Phase 5.12-sensitive suites are included.
+
+## 11.1 Role tests
+
+Test:
+
+- Admin A.
+- Admin B.
+- Salesman A.
+- Salesman B.
+- Pending Salesman.
+- Rejected Salesman.
+- Suspended Salesman.
+- Another organisation's Admin.
+
+Verify shared Admin access.
+
+Verify separate Salesman access.
+
+Verify Admin approval.
+
+Verify token refresh.
+
+Verify self-escalation denial.
+
+Verify audit logs.
+
+## 11.2 Concurrency tests
+
+Test concurrent attempts to:
+
+- Remove the last Admin.
+- Demote two Admins.
+- Suspend an Admin.
+- Promote an Admin.
+- Approve the same Salesman twice.
+
+Verify no inconsistent roles, duplicate approvals or zero-Admin state.
+
+## 11.3 Google Maps tests
+
+Unit-test:
+
+- Every supported coordinate representation.
+- Coordinate validation.
+- Exact destination URL.
+- Two-wheeler parameter.
+- Driving parameter.
+- Walking parameter.
+- Missing coordinates.
+- `dir_action=navigate`.
+- No Google API keys.
+- No unintended Maps SDK dependencies.
+
+---
+
+# 12. WORKSTREAM J — PRODUCTION DATA INVENTORY, BACKUP AND MIGRATION
+
+Phase 5.11 left the following incomplete:
+
+- Source-of-truth decision between both live Firebase projects.
+- Actual production inventory.
+- Production backup.
+- Organisation backfill.
+- Admin provisioning.
+- Rules deployment.
+- Index deployment.
+- Physical cross-device testing.
+
+Do not ignore these tasks.
+
+Use the existing:
+
+- `scripts/inventory-live-projects.mjs`
+- `scripts/migrate-org-production.mjs`
+- Canonical Admin provisioning CLI.
+- Existing Phase 5.11 go-live and rollback runbook.
+
+## 12.1 Read-only inventory
+
+With owner-authorised credentials, compare:
+
+- `karavali-feild`
+- `karavali-feild-route`
+
+Do not write to `karavali-feild`.
+
+The source of truth must be identified through real document counts and organisation classification.
+
+Do not assume the new project contains the old project's data.
+
+Use the exact 28-collection registry.
+
+Capture:
+
+- Collection counts.
+- Organisation ID counts.
+- Missing organisationId counts.
+- Shop counts and statuses.
+- Route counts.
+- Salesman profiles.
+- Visit records.
+- Sale entries.
+- Business master records.
+- Relevant financial document counts.
+
+Keep private information out of reports.
+
+Do not download entire private datasets unnecessarily.
+
+## 12.2 Verified production backup
+
+Before any live data modification:
+
+- Confirm an owner-controlled GCS backup bucket.
+- Confirm permissions.
+- Export the intended project/database.
+- Wait for the export operation to reach SUCCESSFUL.
+- Verify export files exist.
+- Preserve operation metadata.
+- Record the target project and database.
+- Confirm restoration procedure.
+
+A local Emulator export does not count as a production backup.
+
+## 12.3 Organisation backfill
+
+Use:
+
+`scripts/migrate-org-production.mjs`
+
+Dry-run first.
+
+Do not assign every legacy untagged document to:
+
+`org_karavali_default`
+
+without evidence.
+
+Review:
+
+- Already tagged documents.
+- Tagged-other-organisation documents.
+- Legacy-attributable documents.
+- Ownership-uncertain documents.
+- System/ephemeral collections.
+
+Do not modify uncertain documents.
+
+Require owner approval before `--apply`.
+
+Verify before/after document counts and integrity hashes.
+
+Do not run a destructive restore or bulk rewrite as a debugging shortcut.
+
+---
+
+# 13. WORKSTREAM K — DEPLOY RULES, INDEXES AND REPUBLISH
+
+Audit the current Phase 5.12 files.
+
+The Phase 5.11 baseline contained:
+
+- 22 composite indexes.
+- Empty `fieldOverrides`.
+- Organisation-scoped queries.
+- 28 Firestore collection definitions.
+
+Do not blindly rely on the old hashes.
+
+Recompute the actual current:
+
+- `firestore.rules` SHA-256.
+- `firestore.indexes.json` SHA-256.
+
+Confirm the current file contains the final Phase 5.12 requirements:
+
+- Admin equality.
+- Pending Salesman isolation.
+- Approved Salesman access.
+- Salesman route restrictions.
+- Multi-salesman routes.
+- Instant active shop creation.
+- Protected financial writes.
+- Audit restrictions.
+- Organisation isolation.
+
+## 13.1 Remote index comparison
+
+Compare local indexes to the actual deployed index definitions on:
+
+`karavali-feild-route`
+
+Verify:
+
+- Existing indexes.
+- New required indexes.
+- Removed index definitions.
+- Single-field index exemptions.
+- Query coverage.
+- Collection scope.
+- Required index readiness.
+
+Never blindly approve index deletion.
+
+## 13.2 Deployment order
+
+After all Emulator tests pass, production data is confirmed, backup is verified, migrations are approved and the owner authorises deployment:
+
+Deploy indexes first:
+
+```
+firebase deploy --only firestore:indexes --project karavali-feild-route
+```
+
+Wait until all required indexes are READY/ENABLED.
+
+Then deploy rules separately:
+
+```
+firebase deploy --only firestore:rules --project karavali-feild-route
+```
+
+Never execute bare:
+
+```
+firebase deploy
+```
+
+Do not deploy unrelated Hosting, Functions or configuration resources accidentally.
+
+Verify the deployed target project before each command.
+
+If rules or indexes cause unexpected behaviour, stop and use the prepared rollback plan.
+
+---
+
+# 14. WORKSTREAM L — PUBLISHED APPLICATION AND CLOUD RUN
+
+The application is published at:
+
+`karavali-field-route.ai.studio`
+
+The reported Cloud Run runtime must also be inspected.
+
+Verify:
+
+- Correct Google Cloud project.
+- Correct Cloud Run service.
+- Correct region.
+- Correct deployed revision.
+- Correct runtime service account.
+- Correct browser Firebase project.
+- Correct server Admin project.
+- Correct environment variables.
+- Correct authentication host.
+- Correct API hostname.
+
+The application must continue booting with financial trusted posting disabled.
+
+Keep:
+
+```
+KARAVALI_TRUSTED_POST_MODE=live_disabled
+```
+
+If Admin provisioning is enabled separately, make sure it does not cause trusted financial APIs to start.
+
+Do not change live Cloud Run environment variables, IAM or production traffic without explicit owner approval.
+
+The published app must use:
+
+`karavali-feild-route`
+
+Do not redirect it to the old project.
+
+---
+
+# 15. WORKSTREAM M — THREE-DEVICE LIVE ACCEPTANCE
+
+This is the most important final operational test.
+
+Use:
+
+- Admin A phone.
+- Admin B phone.
+- Salesman phone.
+
+All must connect to the same live project.
+
+No Preview mode.
+
+No cached fake data.
+
+No manual document copying.
+
+No shared browser session.
+
+## 15.1 Admin A
+
+1. Sign in using Google.
+2. Verify the correct project.
+3. Open Settings → System Diagnostics.
+4. Confirm `karavali-feild-route`.
+5. Confirm `(default)` database.
+6. Confirm `org_karavali_default`.
+7. Confirm active Admin role.
+8. Confirm active `users/{uid}`.
+9. Confirm active `admins/{uid}`.
+10. Run Test Server Read.
+11. Confirm source: server.
+12. Create a shop.
+13. Create a route.
+14. Create a product.
+15. Open Team.
+
+## 15.2 Admin B
+
+1. Sign in separately on Device B.
+2. Verify Google Sign-In completes.
+3. Refresh permissions.
+4. Confirm the same Firebase project.
+5. Confirm the same organisation.
+6. Confirm full Admin role.
+7. Run Test Server Read.
+8. Confirm source: server.
+9. See the shop created by Admin A.
+10. See the route created by Admin A.
+11. See the product created by Admin A.
+12. Edit the shop.
+13. Confirm Admin A receives the update.
+14. Approve or promote an eligible test user where approved.
+15. Verify the audit entry.
+
+Both Admins must have identical administrative navigation and data access.
+
+## 15.3 Salesman first sign-in
+
+1. A new Salesman opens the published app.
+2. Signs in using Google.
+3. Their profile is pending approval.
+4. They see Waiting for Admin Approval.
+5. They cannot access operational data.
+6. An active Admin approves them.
+7. Admin assigns permitted route(s).
+8. Admin assigns van warehouse.
+9. Salesman refreshes permissions.
+10. Salesman sees the Salesman interface.
+11. Salesman sees only assigned routes.
+12. Salesman creates a shop on an assigned route.
+13. The shop becomes active immediately.
+14. Both Admins see the shop.
+15. Unassigned Salesmen cannot see or access it.
+
+## 15.4 Google Maps physical verification
+
+On the same Salesman phone:
+
+1. Open the new shop.
+2. Tap Navigate with Google Maps.
+3. Confirm exact destination coordinates.
+4. Confirm the correct selected travel mode.
+5. Confirm Google Maps opens.
+6. Confirm turn-by-turn navigation is offered where device location and Maps app support it.
+7. Confirm route preview fallback works where immediate navigation is unsupported.
+8. Repeat with a second shop.
+9. Repeat from Today's Route.
+10. Repeat with Two-wheeler mode in India.
+
+Record which tests ran on physical devices.
+
+Do not count Playwright browser emulation as Android or iOS device certification.
+
+---
+
+# 16. WORKSTREAM N — FINANCIAL POSTING SAFETY
+
+This is non-negotiable.
+
+Keep:
+
+```
+KARAVALI_TRUSTED_POST_MODE=live_disabled
+```
+
+Both Admins should have equal Business Suite visibility and navigation.
+
+However, production financial commits must remain disabled.
+
+Verify the correct behaviour:
+
+- Both Admins receive the same trusted API unavailable state.
+- No invoice is falsely marked committed.
+- No purchase bill is falsely marked committed.
+- No payment is silently saved.
+- No stock ledger write is performed directly from the browser.
+- No accounting bypass is possible.
+- No financial data leaks to Salesmen.
+- All 10 server-only ledger/audit collections remain protected.
+
+Do not confuse role parity with permission to bypass the production financial trust boundary.
+
+CA review, financial backend deployment, operational pilot and separate business release approval remain future gates.
+
+---
+
+# 17. WORKSTREAM O — GITHUB, CI AND RELEASE MANAGEMENT
+
+Inspect actual Git availability.
+
+If a valid Git repository is available:
+
+- Review status.
+- Review the configured remote.
+- Review modified files.
+- Scan for secrets.
+- Run build and test suites.
+- Commit actual Phase 5.13 changes.
+- Push to the intended branch.
+- Record the commit hash.
+- Record the GitHub Actions run URL.
+- Verify the JDK 25+ Emulator suite passed.
+
+Do not force-push.
+
+Do not change repository visibility.
+
+Do not overwrite unrelated commits.
+
+Do not claim a GitHub push succeeded without checking the actual remote branch.
+
+If no `.git` directory exists, report the exact limitation.
+
+---
+
+# 18. REQUIRED PHASE 5.13 DOCUMENTATION
+
+Create:
+
+`docs/operations/PHASE_5_13_PRODUCTION_READINESS_RUNBOOK.md`
+
+Include:
+
+- Firebase project identity.
+- AI Studio/Cloud Run hosting configuration.
+- Firebase Auth redirect solution.
+- Google OAuth redirect requirements.
+- Authorized domains.
+- Admin provisioning mode.
+- Initial Admin bootstrap.
+- Team onboarding.
+- Salesman approval.
+- Firestore deployment.
+- GCS backup.
+- Organisation backfill.
+- Google Maps physical testing.
+- Live device acceptance.
+- Rollback and incident handling.
+
+Create:
+
+`docs/architecture/FIREBASE_MOBILE_AUTH_COMPATIBILITY.md`
+
+Explain:
+
+- Current Firebase `authDomain`.
+- Published application hostname.
+- Browser third-party storage problem.
+- Actual supported solution selected.
+- `/__/auth/` proxy if applicable.
+- Popup/redirect behaviour.
+- Google OAuth redirect URIs.
+- Physical device testing.
+- Auth error handling.
+
+Update:
+
+- `docs/architecture/ROLE_AND_PERMISSION_MODEL.md`
+- `docs/architecture/GOOGLE_MAPS_NAVIGATION.md`
+- `docs/operations/TEAM_ONBOARDING_AND_ADMIN_MANAGEMENT.md`
+- README.
+
+Reconcile any outdated Admin provisioning script names or command-line flags.
+
+Ensure that all runbooks refer to the actual existing canonical scripts.
+
+---
+
+# 19. PHASE 5.13 ACCEPTANCE CRITERIA
+
+| Requirement            | Required result                                   |
+| ---------------------- | ------------------------------------------------- |
+| Mobile Google Sign-In  | Real Android and iOS sign-in verified             |
+| Redirect compatibility | Current external hosting workaround verified      |
+| Desktop Google Sign-In | Popup and fallback verified                       |
+| Authentication startup | No login flash, redirect loss or duplicate flow   |
+| Admin equality         | All active Admins share full permissions          |
+| Admin count            | Multiple, scalable                                |
+| Team Management        | Equal Admin access                                |
+| Salesman approval      | Active Admin can approve/reject                   |
+| Salesman isolation     | Pending and inactive users blocked                |
+| Salesman capacity      | 10+, pagination tested                            |
+| Shop creation          | No approval, active immediately                   |
+| Google Maps            | Existing GPS passed unchanged                     |
+| Two-wheeler            | Tested on physical supported mobile device        |
+| Next Stop              | Correct eligible stop selected                    |
+| Last Admin protection  | Concurrent race tested                            |
+| Provisioning           | Auth/Firestore partial failure safely recoverable |
+| Custom claims          | Preserved and refreshed correctly                 |
+| Firestore Rules        | Full Emulator execution passes                    |
+| Firestore transactions | Real Emulator tests pass                          |
+| Live data inventory    | Source of truth established                       |
+| Production backup      | Successful and verified                           |
+| Organisation backfill  | Reviewed, safe and verified if required           |
+| Admin provisioning     | Correct target project and UIDs                   |
+| Rules deployment       | Correct project                                   |
+| Index deployment       | All required indexes READY                        |
+| Web application        | Correct project and published revision            |
+| Three-device test      | Actual Admin A, Admin B and Salesman verification |
+| Financial posting      | Remains disabled                                  |
+| GitHub                 | Actual push and CI evidence                       |
+
+---
+
+# 20. PHASE 5.13 FINAL REPORT
+
+Create:
+
+`PHASE_5_13_FINAL_REPORT.md`
+
+Include:
+
+1. Executive verdict.
+2. Phase 5.12 code audit.
+3. Firebase hosting and auth-domain findings.
+4. Mobile redirect compatibility investigation.
+5. Final Google Sign-In architecture.
+6. Android sign-in result.
+7. iOS sign-in result.
+8. Desktop sign-in result.
+9. Redirect startup race verification.
+10. Admin equality and UI parity.
+11. Admin provisioning and recovery workflow.
+12. Last-Admin concurrency testing.
+13. Salesman approval lifecycle.
+14. 10+ Salesman capacity evidence.
+15. Instant active shop verification.
+16. Google Maps navigation verification.
+17. Two-wheeler coverage and limitations.
+18. Full Firestore Emulator results.
+19. Live project source-of-truth decision.
+20. Backup and migration results.
+21. Admin provisioning status.
+22. Firestore rules and index deployment status.
+23. Published app release status.
+24. Three-device live acceptance evidence.
+25. Financial posting safety status.
+26. GitHub and CI details.
+27. Remaining blockers.
+
+End with:
+
+- `PHASE 5.13 COMPLETE`
+- `PHASE 5.13 PARTIALLY COMPLETE`
+- `PHASE 5.13 BLOCKED`
+
+Report each independently:
+
+`MOBILE GOOGLE SIGN-IN: VERIFIED / NOT VERIFIED`
+
+`DESKTOP GOOGLE SIGN-IN: VERIFIED / NOT VERIFIED`
+
+`MULTI-ADMIN EQUAL PERMISSIONS: VERIFIED / NOT VERIFIED`
+
+`ADMIN PROVISIONING: VERIFIED / NOT VERIFIED`
+
+`SALESMAN APPROVAL LIFECYCLE: VERIFIED / NOT VERIFIED`
+
+`SALESMAN 10+ CAPACITY: VERIFIED / NOT VERIFIED`
+
+`INSTANT ACTIVE SHOP CREATION: VERIFIED / NOT VERIFIED`
+
+`GOOGLE MAPS NAVIGATION: VERIFIED / NOT VERIFIED`
+
+`MULTI-DEVICE LIVE SYNCHRONISATION: VERIFIED / NOT VERIFIED`
+
+`PRODUCTION BUSINESS SUITE FINANCIAL POSTING: DISABLED`
+
+---
+
+# FINAL EXECUTION INSTRUCTION
+
+Start by auditing Phase 5.12 source code.
+
+Do not rebuild functionality that has already been implemented.
+
+Prioritise the following order:
+
+1. Fix or certify the actual mobile Google Sign-In flow on the published external hostname.
+2. Verify the Admin/Salesman role lifecycle and provisioning boundaries.
+3. Test the concurrent last-Admin protection.
+4. Complete the full JDK 25+ Firestore Emulator suite in CI.
+5. Complete the live Firebase data inventory and source-of-truth decision.
+6. Prepare and verify the production backup.
+7. Execute only approved organisation backfill and Admin provisioning.
+8. Deploy indexes before rules after all gates pass.
+9. Republish the application.
+10. Verify two Admin phones and one Salesman phone.
+11. Physically verify Google Maps navigation on Android and iOS.
+12. Keep financial trusted posting disabled.
+
+Do not make production mutations just to make a test pass.
+
+Do not claim that a mobile redirect is working merely because a Chromium test passes.
+
+Do not claim that Admins share live data merely because their UI shows the same menu.
+
+Do not claim Google Maps turn-by-turn navigation is guaranteed on browsers that only provide route preview.
+
+The final business outcome must be:
+
+**ADMIN A AND ADMIN B**
+
+- Separate accounts.
+- Equal privileges.
+- Same organisation.
+- Same shared database.
+- Both can manage the entire organisation.
+- Both can approve Salesmen.
+- Both can promote other Admins.
+
+**SALESMEN**
+
+- Separate role.
+- Separate mobile interface.
+- Admin-approved accounts.
+- Ten or more supported.
+- Assigned routes and authorised van stock.
+- Field operations available after approval.
+- Shops created immediately active without approval.
+
+**NAVIGATION**
+
+- OpenStreetMap remains the in-app map.
+- Original GPS coordinates are preserved.
+- Google Maps handles external navigation.
+- Two-wheeler mode is available where Google's mobile coverage supports it.
+
+Complete the actual end-to-end verification, document every limitation honestly and leave the financial posting boundary disabled.
+
+## **Two final points to remember**
+
+First, do not accept mobile Google Sign-In as complete until it has been tested on the actual published hostname. Firebase's redirect documentation is particularly relevant because the AI Studio domain is not simply the Firebase project's default Hosting domain.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+2
+
+
+
+Second, Google Maps' two-wheeler option is suitable for the Indian field-sales use case, but it is a mobile and coverage-dependent capability. The application should retain a graceful route-preview fallback.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://developers.google.com\&sz=32)
+
+developers.google.com+2
+
+
+
+**My recommendation:** make Phase 5.13 the final authentication, security and operational go-live milestone. The next major development phase should begin only after two Admins and an approved Salesman have successfully used the same live organisation from separate devices.

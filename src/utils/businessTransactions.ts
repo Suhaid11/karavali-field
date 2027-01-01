@@ -77,6 +77,7 @@ export interface IdempotencyRecord {
     | 'cash_transfer'
     | 'journal_reversal';
   payloadHash?: string;
+  organizationId?: string;
   resultDocId: string;
   resultDocNumber: string;
   createdByUid: string;
@@ -163,11 +164,32 @@ function assertIdempotencyMatch(
   expectedOpType: IdempotencyRecord['opType'],
   expectedPayloadHash: string,
   key: string,
+  expectedScope?: { actorUid?: string; organizationId?: string },
 ): void {
   if (existing.opType !== expectedOpType) {
     throw new TransactionDomainError(
       'idempotency_conflict',
       `Idempotency key "${key}" was already used for "${existing.opType}", not "${expectedOpType}".`,
+    );
+  }
+  if (
+    expectedScope?.organizationId &&
+    existing.organizationId &&
+    existing.organizationId !== expectedScope.organizationId
+  ) {
+    throw new TransactionDomainError(
+      'idempotency_conflict',
+      `Idempotency key "${key}" belongs to a different organisation.`,
+    );
+  }
+  if (
+    expectedScope?.actorUid &&
+    existing.createdByUid &&
+    existing.createdByUid !== expectedScope.actorUid
+  ) {
+    throw new TransactionDomainError(
+      'idempotency_conflict',
+      `Idempotency key "${key}" belongs to a different user.`,
     );
   }
   if (existing.payloadHash && existing.payloadHash !== expectedPayloadHash) {
@@ -183,7 +205,11 @@ export function makeStockBalanceId(itemId: string, warehouseId: string): string 
 }
 
 export function sanitizeIdempotencyDocId(key: string): string {
-  return key.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 78);
+  const clean = key.replace(/[^A-Za-z0-9_-]/g, '_');
+  if (clean.length <= 78) {
+    return clean;
+  }
+  return `${clean.slice(0, 61)}_${computePayloadHash(key)}`;
 }
 
 function roundQty(val: number): number {
@@ -258,6 +284,10 @@ export class InMemoryTxStore implements TxRunner {
 
   seed(collection: string, id: string, data: unknown): void {
     this.getCol(collection).set(id, structuredClone(data));
+  }
+
+  delete(collection: string, id: string): void {
+    this.getCol(collection).delete(id);
   }
 
   peek<T = Record<string, unknown>>(collection: string, id: string): T | null {
@@ -389,7 +419,10 @@ export async function postSalesInvoiceTx(
     // 1. ALL READS FIRST
     const existingIdem = await tx.get<IdempotencyRecord>('idempotencyKeys', idemId);
     if (existingIdem) {
-      assertIdempotencyMatch(existingIdem, 'sales_invoice', payloadHash, params.idempotencyKey);
+      assertIdempotencyMatch(existingIdem, 'sales_invoice', payloadHash, params.idempotencyKey, {
+        actorUid: params.actorUid,
+        organizationId: inv.organizationId,
+      });
       return {
         idempotentReplay: true,
         docId: existingIdem.resultDocId,
@@ -587,6 +620,7 @@ export async function postSalesInvoiceTx(
       key: params.idempotencyKey,
       opType: 'sales_invoice',
       payloadHash,
+      organizationId: inv.organizationId,
       resultDocId: postedInvoice.id,
       resultDocNumber: docNumber,
       createdByUid: params.actorUid,

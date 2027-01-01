@@ -6,7 +6,6 @@ import {
   Crosshair,
   Loader2,
   MapPin,
-  Navigation,
   RefreshCw,
   Trash2,
   X,
@@ -14,8 +13,6 @@ import {
 import type { RoutePlan, Shop, ShopDraft, UserRole } from '../types';
 import type { Translations } from '../i18n/translations';
 import {
-  buildNavigationLink,
-  detectNavPlatform,
   findNearbyDuplicates,
   formatDistance,
   GPS_EXCELLENT_ACCURACY_M,
@@ -33,6 +30,7 @@ import {
   validateShopDraft,
   type ShopValidationErrors,
 } from '../utils/validation';
+import { GoogleMapsNavButton } from './GoogleMapsNavButton';
 import { LocationPickerMap } from './ShopMap';
 
 interface ShopFormModalProps {
@@ -40,6 +38,7 @@ interface ShopFormModalProps {
   role: UserRole;
   existingShops: Shop[];
   permittedRoutes?: RoutePlan[];
+  initialRouteId?: string;
   editingShop: Shop | null;
   initialPhotoSrc?: string;
   onClose: () => void;
@@ -57,6 +56,7 @@ export function ShopFormModal({
   role,
   existingShops,
   permittedRoutes = [],
+  initialRouteId,
   editingShop,
   initialPhotoSrc,
   onClose,
@@ -113,7 +113,10 @@ export function ShopFormModal({
           addressStatus: 'manual',
           photoUrl: '',
           remarks: '',
-          routeId: permittedRoutes[0]?.id || '',
+          routeId:
+            (initialRouteId && permittedRoutes.some((r) => r.id === initialRouteId)
+              ? initialRouteId
+              : permittedRoutes[0]?.id) || '',
         },
   );
 
@@ -136,7 +139,6 @@ export function ShopFormModal({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const navPlatform = useMemo(() => detectNavPlatform(), []);
   const draftRef = useRef(draft);
   const guessedFieldsRef = useRef(guessedFields);
   draftRef.current = draft;
@@ -367,7 +369,7 @@ export function ShopFormModal({
     const cleaned = sanitizeShopDraftForSave(draft);
     const validationErrors = validateShopDraft(
       hasLocation ? cleaned : { ...cleaned, lat: 0, lng: 0 },
-      { requireRoute: !editingShop && permittedRoutes.length > 0 },
+      { requireRoute: !editingShop && role === 'salesman' },
     );
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
@@ -397,9 +399,6 @@ export function ShopFormModal({
           ? draft.photoUrl
           : ''
       : '');
-  const navHref = hasLocation
-    ? buildNavigationLink(draft.lat, draft.lng, draft.shopName, navPlatform)
-    : '#';
 
   return (
     <div
@@ -428,22 +427,21 @@ export function ShopFormModal({
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-ink">{t.locationSection}</h3>
-              {hasLocation && (
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {hasLocation && (
                   <span className="text-xs font-mono tabular-nums text-ink-muted">
                     {draft.lat.toFixed(5)}, {draft.lng.toFixed(5)}
                   </span>
-                  <a
-                    href={navHref}
-                    target={navPlatform === 'desktop' ? '_blank' : undefined}
-                    rel={navPlatform === 'desktop' ? 'noreferrer' : undefined}
-                    className="min-h-[34px] px-2.5 rounded-lg border border-line bg-surface text-xs font-semibold text-brand hover:bg-brand-soft inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                  >
-                    <Navigation className="h-3.5 w-3.5 shrink-0" />
-                    <span>{t.navigate}</span>
-                  </a>
-                </div>
-              )}
+                )}
+                <GoogleMapsNavButton
+                  coordinates={hasLocation ? { lat: draft.lat, lng: draft.lng } : null}
+                  shopName={draft.shopName}
+                  label={t.navigateGoogleMaps}
+                  unavailableMessage={t.locationUnavailableGps}
+                  compact
+                  showUnavailableHint
+                />
+              </div>
             </div>
 
             <div className="grid sm:grid-cols-2 gap-2.5">
@@ -588,20 +586,26 @@ export function ShopFormModal({
               {errors.shopName && <p className="mt-1 text-xs text-danger">{t.errShopName}</p>}
             </div>
 
-            {/* Permitted Route Selection (required when routes exist) */}
+            {/* Permitted Route Selection (required for Salesman, optional/any org route for Admin) */}
             <div>
               <label htmlFor="shop-route" className="block text-sm font-semibold text-ink mb-1.5">
-                {t.routes} {permittedRoutes.length > 0 && !editingShop ? '*' : '(Optional)'}
+                {t.routes}{' '}
+                {role === 'salesman' && !editingShop ? (
+                  '*'
+                ) : (
+                  <span className="text-xs font-normal text-ink-muted">(Optional)</span>
+                )}
               </label>
               {permittedRoutes.length > 0 ? (
                 <select
                   id="shop-route"
                   value={draft.routeId || ''}
+                  disabled={Boolean(editingShop && role === 'salesman')}
                   onChange={(e) => {
                     setDraft((prev) => ({ ...prev, routeId: e.target.value }));
                     setErrors((prev) => ({ ...prev, routeId: undefined }));
                   }}
-                  className="h-12 w-full rounded-xl border border-line bg-surface px-3.5 text-base text-ink focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand"
+                  className="h-12 w-full rounded-xl border border-line bg-surface px-3.5 text-base text-ink focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand disabled:opacity-60"
                 >
                   <option value="">-- Select route --</option>
                   {permittedRoutes.map((rt) => (
@@ -612,11 +616,13 @@ export function ShopFormModal({
                 </select>
               ) : (
                 <div className="rounded-xl border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-xs text-warn">
-                  No route assigned yet. Shop will be saved to the directory; assign it to a route to enable daily visits.
+                  {role === 'salesman'
+                    ? 'You do not have an assigned route yet. Ask an Admin to assign you to a route before adding shops.'
+                    : 'No routes created yet. Shop will become active immediately in the directory and can be added to any route later.'}
                 </div>
               )}
               {errors.routeId && (
-                <p className="mt-1 text-xs text-danger">Please select a permitted route for this shop.</p>
+                <p className="mt-1 text-xs text-danger">Please select one of your assigned routes for this shop.</p>
               )}
             </div>
 
@@ -893,9 +899,6 @@ export function ShopFormModal({
               maxLength={500}
               className="w-full rounded-xl border border-line bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted/60 focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand resize-none"
             />
-            {editingShop && role === 'salesman' && editingShop.status === 'approved' && (
-              <p className="text-xs text-ink-muted">{t.shopEditPostApprovalNote}</p>
-            )}
           </section>
 
           {saveError && (
@@ -915,7 +918,7 @@ export function ShopFormModal({
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || (!editingShop && role === 'salesman' && permittedRoutes.length === 0)}
               className="h-12 w-full sm:flex-1 shrink-0 rounded-xl bg-brand text-white text-sm font-semibold hover:bg-brand-hover transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
             >
               {saving ? (
@@ -923,13 +926,7 @@ export function ShopFormModal({
               ) : (
                 <MapPin className="h-4 w-4" />
               )}
-              <span>
-                {saving
-                  ? t.savingShop
-                  : role === 'salesman' && !editingShop && !draft.routeId
-                    ? t.submitForApproval
-                    : t.saveShop}
-              </span>
+              <span>{saving ? t.savingShop : t.saveShop}</span>
             </button>
           </div>
         </form>

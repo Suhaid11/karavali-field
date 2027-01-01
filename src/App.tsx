@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
-  signInWithPopup,
+  onIdTokenChanged,
   signOut as firebaseSignOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
@@ -11,6 +11,7 @@ import {
   documentId,
   getDoc,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   orderBy,
@@ -25,10 +26,11 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import {
+  AlertTriangle,
   Briefcase,
   CalendarCheck,
-  Check,
   Clock,
+  Download,
   Edit3,
   FileSpreadsheet,
   History,
@@ -36,28 +38,37 @@ import {
   LogOut,
   Map as MapIcon,
   MapPin,
-  Navigation,
   Package,
   Plus,
+  Power,
   Receipt,
   RefreshCw,
   Route as RouteIcon,
   Search,
   Settings,
+  ShieldAlert,
   Store,
   Trash2,
   Users,
-  X,
 } from 'lucide-react';
 import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
   db,
-  googleProvider,
+  firebaseConfig,
   handleFirestoreError,
   OperationType,
+  resolveGoogleRedirectOnStartup,
+  signInWithGoogleAdaptive,
   testConnection,
 } from './firebase';
+import {
+  createSingleFlightTokenRefresher,
+  formatGoogleAuthError,
+  resolveAuthAccountState,
+  writeWithLegacySchemaFallback,
+} from './utils/authFlow';
+import { recordAuthLifecycleEvent } from './utils/authDiagnostics';
 import type {
   ActiveVisitLock,
   AppUser,
@@ -73,6 +84,7 @@ import type {
   ShopChangeLog,
   ShopDraft,
   ShopStatus,
+  UserProfileRole,
   UserRole,
   VisitFlagReason,
   VisitRecord,
@@ -81,12 +93,15 @@ import { LANGUAGE_OPTIONS, TRANSLATIONS } from './i18n/translations';
 import { BUSINESS_TRANSLATIONS } from './i18n/businessTranslations';
 import { SAMPLE_USERS } from './data/sampleData';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
-import { buildNavigationLink, detectNavPlatform, formatShopAddress } from './utils/geo';
+import { formatShopAddress } from './utils/geo';
+import { downloadShopDirectoryCsv } from './utils/shopExport';
 import { estimateDataUrlBytes, MAX_PHOTO_BYTES } from './utils/image';
 import { generateClientId, isSafePhotoUrl, isShopPhotoRef, makeShopPhotoRef } from './utils/validation';
 import {
   computeAssignedSalesmanUidsByShop,
   getIndiaDateString,
+  getRouteAssignedSalesmanUids,
+  isSalesmanAssignedToRoute,
   makeVisitId,
 } from './utils/routes';
 import { diffSaleChanges, diffShopChanges } from './utils/sales';
@@ -126,6 +141,7 @@ import {
   type VisitActionPayload,
 } from './utils/offlineQueue';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { GoogleMapsNavButton } from './components/GoogleMapsNavButton';
 import { LoginView } from './components/LoginView';
 import { ShopDirectoryMap } from './components/ShopMap';
 import { ShopFormModal } from './components/ShopFormModal';
@@ -141,12 +157,31 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { KaravaliFieldMark } from './components/KaravaliFieldLogo';
 import { SyncStatusBar } from './components/SyncStatusBar';
 import { fetchAllCursorPages, mergeRecordsById } from './utils/pagination';
+import { normalizeAccountStatus } from './utils/teamManagement';
+import {
+  DEFAULT_ORGANIZATION_ID,
+  isShopActiveForDisplay,
+  normalizeOrganizationId,
+} from './utils/organization';
+import {
+  classifyFirestoreError,
+  diagnoseAdminProvisioning,
+  type AdminProvisioningDiagnosis,
+  type CollectionDiagnosticEntry,
+} from './utils/firestoreDiagnostics';
+import {
+  bootstrapAuthenticatedUserApi,
+  fetchServerCapabilitiesApi,
+  forceRefreshFirebaseIdToken,
+  provisionOrganizationUserApi,
+  TrustedClientRequestError,
+} from './utils/trustedApiClient';
 
 const BusinessSuiteView = lazy(() => import('./components/business/BusinessSuiteView'));
 const SalesmanDistributorView = lazy(() => import('./components/SalesmanDistributorView'));
 
 type ActiveTab = 'today' | 'shops' | 'my_sales' | 'my_stock' | 'routes' | 'sheet' | 'business' | 'team' | 'settings';
-type StatusFilter = 'all' | ShopStatus;
+type StatusFilter = 'all' | 'active' | 'inactive';
 type MobileViewMode = 'list' | 'map';
 
 function tsToMs(val: unknown): number {
@@ -157,9 +192,38 @@ function tsToMs(val: unknown): number {
   return Date.now();
 }
 
+function tsToOptionalIso(val: unknown): string | undefined {
+  if (!val) return undefined;
+  if (typeof (val as Timestamp).toMillis === 'function') {
+    const ms = (val as Timestamp).toMillis();
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+  }
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    return val.toISOString();
+  }
+  if (typeof val === 'string') {
+    const parsed = new Date(val);
+    return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+  }
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return new Date(val).toISOString();
+  }
+  return undefined;
+}
+
 function docToShop(id: string, data: Record<string, unknown>): Shop {
+  const rawStatus = data.status;
+  const status: ShopStatus =
+    rawStatus === 'active' ||
+    rawStatus === 'inactive' ||
+    rawStatus === 'approved' ||
+    rawStatus === 'pending_approval' ||
+    rawStatus === 'rejected'
+      ? rawStatus
+      : 'active';
   return {
     id,
+    organizationId: normalizeOrganizationId(data.organizationId) ?? undefined,
     clientId: String(data.clientId || id),
     shopName: String(data.shopName || ''),
     ownerName: String(data.ownerName || ''),
@@ -178,10 +242,7 @@ function docToShop(id: string, data: Record<string, unknown>): Shop {
         ? data.addressStatus
         : 'manual',
     photoUrl: String(data.photoUrl || ''),
-    status:
-      data.status === 'approved' || data.status === 'rejected'
-        ? data.status
-        : 'pending_approval',
+    status,
     createdByUid: String(data.createdByUid || ''),
     createdByName: String(data.createdByName || ''),
     createdByRole: data.createdByRole === 'admin' ? 'admin' : 'salesman',
@@ -216,8 +277,12 @@ function nullableTsToMs(val: unknown): number | null {
 function docToRoute(id: string, data: Record<string, unknown>): RoutePlan {
   return {
     id,
+    organizationId: normalizeOrganizationId(data.organizationId) ?? undefined,
     name: String(data.name || ''),
     salesmanUid: String(data.salesmanUid || ''),
+    salesmanUids: Array.isArray(data.salesmanUids)
+      ? data.salesmanUids.map((x) => String(x)).filter(Boolean)
+      : undefined,
     salesmanName: String(data.salesmanName || ''),
     shopIds: Array.isArray(data.shopIds) ? data.shopIds.map((x) => String(x)) : [],
     weekdays: Array.isArray(data.weekdays)
@@ -235,6 +300,7 @@ function docToRoute(id: string, data: Record<string, unknown>): RoutePlan {
 function docToVisit(id: string, data: Record<string, unknown>): VisitRecord {
   return {
     id,
+    organizationId: normalizeOrganizationId(data.organizationId) ?? undefined,
     routeId: String(data.routeId || ''),
     routeName: String(data.routeName || ''),
     routeDate: String(data.routeDate || ''),
@@ -288,6 +354,7 @@ function docToActiveVisit(data: Record<string, unknown>): ActiveVisitLock {
 function docToSaleEntry(id: string, data: Record<string, unknown>): SaleEntry {
   return {
     id,
+    organizationId: normalizeOrganizationId(data.organizationId) ?? undefined,
     visitId: String(data.visitId || id),
     routeId: String(data.routeId || ''),
     routeName: String(data.routeName || ''),
@@ -337,6 +404,18 @@ function KaravaliFieldApp() {
   const [authReady, setAuthReady] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode | null>(null);
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
+  const [authenticatedFirebaseUser, setAuthenticatedFirebaseUser] = useState<{
+    uid: string;
+    email: string;
+    displayName: string;
+  } | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileLoadError, setProfileLoadError] = useState<{
+    code: string;
+    message: string;
+    recoveryHint: string;
+    missingProfile?: boolean;
+  } | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -368,6 +447,7 @@ function KaravaliFieldApp() {
   const [sheetTruncated, setSheetTruncated] = useState(false);
   const [sheetReloadToken, setSheetReloadToken] = useState(0);
   const checkingDisabledRef = useRef(false);
+  const explicitSignOutInFlightRef = useRef<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('shops');
   const [mobileView, setMobileView] = useState<MobileViewMode>('list');
@@ -387,10 +467,114 @@ function KaravaliFieldApp() {
     items: ChangeLogItem[];
     loading: boolean;
   } | null>(null);
-  const [rejectingShopId, setRejectingShopId] = useState<string | null>(null);
-  const [rejectionReason, setRejectionReason] = useState('');
+  const [provisioningDiagnosis, setProvisioningDiagnosis] =
+    useState<AdminProvisioningDiagnosis | null>(null);
+  const [collectionDiagnosticsMap, setCollectionDiagnosticsMap] = useState<
+    Record<string, CollectionDiagnosticEntry>
+  >({});
+  const [firestoreBannerError, setFirestoreBannerError] = useState<{
+    code: string;
+    message: string;
+    recoveryHint: string;
+  } | null>(null);
+  const [teamProvisioningNotice, setTeamProvisioningNotice] = useState<string | null>(null);
+  const [serverAdminProvisioningEnabled, setServerAdminProvisioningEnabled] = useState(false);
+  const [subscriptionRetryNonce, setSubscriptionRetryNonce] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
-  const navPlatform = useMemo(() => detectNavPlatform(), []);
+
+  useEffect(() => {
+    let active = true;
+    void fetchServerCapabilitiesApi().then((caps) => {
+      if (active && caps) {
+        setServerAdminProvisioningEnabled(caps.adminProvisioningEnabled);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const activeOrganizationId = useMemo(
+    () => normalizeOrganizationId(currentUser?.organizationId) ?? DEFAULT_ORGANIZATION_ID,
+    [currentUser?.organizationId],
+  );
+
+  const updateCollectionDiagnostic = useCallback(
+    (collectionPath: string, entry: CollectionDiagnosticEntry) => {
+      setCollectionDiagnosticsMap((prev) => ({
+        ...prev,
+        [collectionPath]: entry,
+      }));
+    },
+    [],
+  );
+
+  const collectionDiagnosticsList = useMemo<CollectionDiagnosticEntry[]>(() => {
+    const orderedKeys = ['shops', 'routes', 'visits', 'saleEntries', 'users'];
+    if (authMode === 'preview') {
+      const now = Date.now();
+      return [
+        {
+          collectionPath: 'shops',
+          queryScope: `localStorage (${PREVIEW_SHOPS_KEY})`,
+          state: 'preview_local',
+          docCount: shops.length,
+          dataSource: 'local',
+          errorCode: null,
+          errorMessage: null,
+          recoveryHint: null,
+          lastSyncMs: now,
+        },
+        {
+          collectionPath: 'routes',
+          queryScope: `localStorage (${PREVIEW_ROUTES_KEY})`,
+          state: 'preview_local',
+          docCount: routes.length,
+          dataSource: 'local',
+          errorCode: null,
+          errorMessage: null,
+          recoveryHint: null,
+          lastSyncMs: now,
+        },
+        {
+          collectionPath: 'visits',
+          queryScope: `localStorage (${PREVIEW_VISITS_KEY})`,
+          state: 'preview_local',
+          docCount: visits.length,
+          dataSource: 'local',
+          errorCode: null,
+          errorMessage: null,
+          recoveryHint: null,
+          lastSyncMs: now,
+        },
+        {
+          collectionPath: 'saleEntries',
+          queryScope: `localStorage (${PREVIEW_SALES_KEY})`,
+          state: 'preview_local',
+          docCount: sales.length,
+          dataSource: 'local',
+          errorCode: null,
+          errorMessage: null,
+          recoveryHint: null,
+          lastSyncMs: now,
+        },
+        {
+          collectionPath: 'users',
+          queryScope: `localStorage (${PREVIEW_USERS_KEY})`,
+          state: 'preview_local',
+          docCount: teamUsers.length,
+          dataSource: 'local',
+          errorCode: null,
+          errorMessage: null,
+          recoveryHint: null,
+          lastSyncMs: now,
+        },
+      ];
+    }
+    return orderedKeys
+      .map((key) => collectionDiagnosticsMap[key])
+      .filter((entry): entry is CollectionDiagnosticEntry => Boolean(entry));
+  }, [authMode, collectionDiagnosticsMap, shops.length, routes.length, visits.length, sales.length, teamUsers.length]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -408,82 +592,7 @@ function KaravaliFieldApp() {
     void testConnection();
   }, []);
 
-  // Auth readiness gate for Firebase
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser: FirebaseUser | null) => {
-      if (!fbUser) {
-        setAuthReady(true);
-        return;
-      }
-
-      try {
-        const isBootstrappedAdmin =
-          Boolean(BOOTSTRAP_ADMIN_EMAIL) &&
-          fbUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() &&
-          fbUser.emailVerified;
-
-        const userRef = doc(db, 'users', fbUser.uid);
-        let role: UserRole = isBootstrappedAdmin ? 'admin' : 'salesman';
-        let active = isBootstrappedAdmin;
-        let displayName = fbUser.displayName || fbUser.email?.split('@')[0] || 'User';
-        let phone = '';
-
-        const userSnap = await getDoc(userRef);
-        if (userSnap.exists()) {
-          const data = userSnap.data();
-          role = data.role === 'admin' || isBootstrappedAdmin ? 'admin' : 'salesman';
-          active = isBootstrappedAdmin || data.active === true;
-          displayName = String(data.displayName || displayName);
-          phone = String(data.phone || '');
-        } else {
-          await setDoc(userRef, {
-            uid: fbUser.uid,
-            email: fbUser.email || '',
-            displayName: displayName.slice(0, 100),
-            phone: '',
-            role,
-            active: isBootstrappedAdmin,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        if (isBootstrappedAdmin) {
-          const adminDoc = doc(db, 'admins', fbUser.uid);
-          const adminSnap = await getDoc(adminDoc);
-          if (!adminSnap.exists()) {
-            await setDoc(adminDoc, {
-              uid: fbUser.uid,
-              email: fbUser.email || BOOTSTRAP_ADMIN_EMAIL,
-              grantedAt: serverTimestamp(),
-            });
-          }
-        }
-
-        setCurrentUser({
-          uid: fbUser.uid,
-          email: fbUser.email || '',
-          displayName,
-          phone,
-          role,
-          active,
-        });
-        setAuthMode('firebase');
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        console.error('Firebase user profile load error:', msg);
-        setAuthError(
-          `Signed in with Google, but Firestore could not load your profile (${msg}). Make sure Firestore Database is created in Firebase project "karavali-feild-route" and the rules from firestore.rules are published.`,
-        );
-      } finally {
-        setAuthReady(true);
-      }
-    });
-
-    return unsubscribe;
-  }, []);
-
-  // Clear all protected in-memory state when a user is inactive/disabled
+  // Clear all protected in-memory state when a user is inactive/disabled, signed out, or switching accounts
   const clearProtectedState = useCallback(() => {
     setShops([]);
     setRoutes([]);
@@ -501,11 +610,588 @@ function KaravaliFieldApp() {
     setSheetLoadError(null);
     setSheetTruncated(false);
     setSheetLoading(false);
+    setCollectionDiagnosticsMap({});
+    setFirestoreBannerError(null);
+    setTeamProvisioningNotice(null);
   }, []);
+
+  // Authoritative Firebase Auth + Server/Client Bootstrap + Custom Claim + users/{uid} + admins/{uid} profile loader
+  const loadAuthoritativeFirebaseUser = useCallback(
+    async (fbUser: FirebaseUser, forceRefreshToken: boolean) => {
+      const tokenResult = await fbUser.getIdTokenResult(forceRefreshToken);
+      const tokenClaimRole =
+        typeof tokenResult.claims?.role === 'string' ? tokenResult.claims.role : null;
+      const tokenClaimOrgId =
+        typeof tokenResult.claims?.organizationId === 'string'
+          ? tokenResult.claims.organizationId
+          : null;
+
+      const isBootstrappedAdmin =
+        Boolean(BOOTSTRAP_ADMIN_EMAIL) &&
+        fbUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() &&
+        fbUser.emailVerified;
+
+      // Best-effort server-side idempotent bootstrap when user-bootstrap backend is active.
+      // Falls back seamlessly to rules-safe Firestore registration when backend returns 503/404 or offline.
+      try {
+        await bootstrapAuthenticatedUserApi();
+      } catch (bootstrapErr) {
+        const isIgnorableUnavailable =
+          bootstrapErr instanceof TrustedClientRequestError &&
+          (bootstrapErr.status === 503 ||
+            bootstrapErr.status === 404 ||
+            bootstrapErr.status === 0 ||
+            bootstrapErr.code === 'USER_BOOTSTRAP_UNAVAILABLE' ||
+            bootstrapErr.code === 'ADMIN_PROVISIONING_UNAVAILABLE' ||
+            bootstrapErr.code === 'TRUSTED_POSTING_UNAVAILABLE');
+        if (!isIgnorableUnavailable) {
+          console.warn(
+            'Server auth bootstrap skipped, falling back to Firestore profile bootstrap:',
+            bootstrapErr instanceof Error ? bootstrapErr.message : String(bootstrapErr),
+          );
+        }
+      }
+
+      const userRef = doc(db, 'users', fbUser.uid);
+      let displayName = fbUser.displayName || fbUser.email?.split('@')[0] || 'User';
+      let phone = '';
+      let createdAtIso: string | undefined;
+      let userDocData: { role?: string; active?: boolean; organizationId?: string } | null = null;
+
+      const userSnap = await getDoc(userRef);
+      let resolvedAccountStatus: AppUser['accountStatus'] = isBootstrappedAdmin
+        ? 'active'
+        : 'pending_approval';
+      let resolvedRejectionReason = '';
+      if (userSnap.exists()) {
+        const data = userSnap.data() as Record<string, unknown>;
+        displayName = String(data.displayName || displayName);
+        phone = String(data.phone || '');
+        createdAtIso = tsToOptionalIso(data.createdAt);
+        const existingOrgId = normalizeOrganizationId(data.organizationId);
+        const existingRole: UserProfileRole =
+          data.role === 'admin'
+            ? 'admin'
+            : data.role === 'salesman'
+              ? 'salesman'
+              : 'pending';
+        resolvedAccountStatus = normalizeAccountStatus(
+          data.accountStatus,
+          data.active === true,
+          existingRole,
+        );
+        resolvedRejectionReason = typeof data.rejectionReason === 'string' ? data.rejectionReason : '';
+        if (
+          isBootstrappedAdmin &&
+          (data.role !== 'admin' || data.active !== true || !existingOrgId)
+        ) {
+          await writeWithLegacySchemaFallback(
+            () =>
+              updateDoc(userRef, {
+                role: 'admin',
+                active: true,
+                accountStatus: 'active',
+                organizationId: existingOrgId ?? DEFAULT_ORGANIZATION_ID,
+                updatedAt: serverTimestamp(),
+              }),
+            () =>
+              updateDoc(userRef, {
+                role: 'admin',
+                active: true,
+                organizationId: existingOrgId ?? DEFAULT_ORGANIZATION_ID,
+                updatedAt: serverTimestamp(),
+              }),
+          );
+          resolvedAccountStatus = 'active';
+          userDocData = {
+            role: 'admin',
+            active: true,
+            organizationId: existingOrgId ?? DEFAULT_ORGANIZATION_ID,
+          };
+        } else {
+          userDocData = {
+            role: existingRole,
+            active:
+              existingRole !== 'pending' &&
+              data.active === true &&
+              resolvedAccountStatus === 'active',
+            organizationId: existingOrgId ?? undefined,
+          };
+        }
+      } else {
+        const initialOrgId = normalizeOrganizationId(tokenClaimOrgId) ?? DEFAULT_ORGANIZATION_ID;
+        const primaryInitialRole: UserProfileRole = isBootstrappedAdmin ? 'admin' : 'pending';
+        const legacyInitialRole: UserRole = isBootstrappedAdmin ? 'admin' : 'salesman';
+        let writtenRole: UserProfileRole = primaryInitialRole;
+        resolvedAccountStatus = isBootstrappedAdmin ? 'active' : 'pending_approval';
+        const safeDisplayName = (displayName.trim() || 'User').slice(0, 100);
+        const authProvider = fbUser.providerData?.[0]?.providerId || 'google.com';
+
+        // Try Phase 5.12.1 unassigned pending profile schema first; automatically fall back
+        // to strict Phase 5.10 minimal schema if live Firestore Rules do not yet allow
+        // `role: 'pending'`, `accountStatus`, or `authProvider`.
+        await writeWithLegacySchemaFallback(
+          () =>
+            setDoc(userRef, {
+              uid: fbUser.uid,
+              email: fbUser.email || '',
+              displayName: safeDisplayName,
+              phone: '',
+              role: primaryInitialRole,
+              active: isBootstrappedAdmin,
+              accountStatus: resolvedAccountStatus,
+              organizationId: initialOrgId,
+              authProvider,
+              lastLoginAt: serverTimestamp(),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+          async () => {
+            writtenRole = legacyInitialRole;
+            await setDoc(userRef, {
+              uid: fbUser.uid,
+              email: fbUser.email || '',
+              displayName: safeDisplayName,
+              phone: '',
+              role: legacyInitialRole,
+              active: isBootstrappedAdmin,
+              organizationId: initialOrgId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          },
+        );
+        createdAtIso = new Date().toISOString();
+        userDocData = {
+          role: writtenRole,
+          active: isBootstrappedAdmin,
+          organizationId: initialOrgId,
+        };
+      }
+
+      const shouldCheckAdminDoc =
+        isBootstrappedAdmin ||
+        tokenClaimRole === 'admin' ||
+        userDocData?.role === 'admin';
+
+      let adminDocData: { uid?: string; active?: boolean; organizationId?: string } | null = null;
+      if (shouldCheckAdminDoc) {
+        const adminDocRef = doc(db, 'admins', fbUser.uid);
+        try {
+          const adminSnap = await getDoc(adminDocRef);
+          if (adminSnap.exists()) {
+            const aData = adminSnap.data() as Record<string, unknown>;
+            const aOrgId = normalizeOrganizationId(aData.organizationId);
+            if (isBootstrappedAdmin && (!aOrgId || aData.active === false)) {
+              await setDoc(
+                adminDocRef,
+                {
+                  uid: fbUser.uid,
+                  email: fbUser.email || BOOTSTRAP_ADMIN_EMAIL,
+                  organizationId: aOrgId ?? userDocData?.organizationId ?? DEFAULT_ORGANIZATION_ID,
+                  active: true,
+                  grantedAt: serverTimestamp(),
+                },
+                { merge: true },
+              );
+              adminDocData = {
+                uid: fbUser.uid,
+                active: true,
+                organizationId: aOrgId ?? userDocData?.organizationId ?? DEFAULT_ORGANIZATION_ID,
+              };
+            } else {
+              adminDocData = {
+                uid: String(aData.uid || fbUser.uid),
+                active: aData.active !== false,
+                organizationId: aOrgId ?? undefined,
+              };
+            }
+          } else if (isBootstrappedAdmin) {
+            const orgId = userDocData?.organizationId ?? DEFAULT_ORGANIZATION_ID;
+            await setDoc(adminDocRef, {
+              uid: fbUser.uid,
+              email: fbUser.email || BOOTSTRAP_ADMIN_EMAIL,
+              organizationId: orgId,
+              active: true,
+              grantedAt: serverTimestamp(),
+            });
+            adminDocData = {
+              uid: fbUser.uid,
+              active: true,
+              organizationId: orgId,
+            };
+          }
+        } catch {
+          // Non-admin or unprovisioned user may receive permission-denied reading admins/{uid}
+          adminDocData = null;
+        }
+      }
+
+      const diagnosis = diagnoseAdminProvisioning({
+        uid: fbUser.uid,
+        email: fbUser.email,
+        emailVerified: fbUser.emailVerified,
+        tokenClaimRole,
+        tokenClaimOrgId,
+        userDoc: userDocData,
+        adminDoc: adminDocData,
+        bootstrapAdminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      });
+
+      setProvisioningDiagnosis(diagnosis);
+      setFirestoreBannerError(null);
+      setProfileLoadError(null);
+      setAuthError(null);
+
+      const resolvedRole: UserProfileRole =
+        diagnosis.resolvedRole === 'admin'
+          ? 'admin'
+          : diagnosis.resolvedRole === 'salesman'
+            ? 'salesman'
+            : userDocData?.role === 'admin'
+              ? 'admin'
+              : userDocData?.role === 'salesman'
+                ? 'salesman'
+                : 'pending';
+      const resolvedActive =
+        diagnosis.resolvedRole === 'admin'
+          ? true
+          : diagnosis.resolvedRole === 'salesman' &&
+            userDocData?.active === true &&
+            resolvedAccountStatus === 'active';
+
+      setCurrentUser({
+        uid: fbUser.uid,
+        email: fbUser.email || '',
+        displayName,
+        phone,
+        role: resolvedRole,
+        active: resolvedActive,
+        accountStatus: resolvedRole === 'admin' ? 'active' : resolvedAccountStatus,
+        rejectionReason: resolvedRejectionReason || undefined,
+        organizationId: diagnosis.organizationId ?? DEFAULT_ORGANIZATION_ID,
+        createdAt: createdAtIso,
+      });
+      setAuthMode('firebase');
+      return diagnosis;
+    },
+    [],
+  );
+
+  // Auth readiness gate for Firebase:
+  // Resolves getRedirectResult(auth) on startup BEFORE releasing the unauthenticated login gate,
+  // preserves authenticated Firebase sessions across profile-load errors (NEVER bounces to login),
+  // and clears all previous user state cleanly on sign-out or account switch.
+  useEffect(() => {
+    let active = true;
+    let redirectSettled = false;
+    let authStateSettled = false;
+    let latestAuthUser: FirebaseUser | null = null;
+    let loadedUid: string | null = null;
+
+    const loadUserSafely = async (fbUser: FirebaseUser) => {
+      if (loadedUid === fbUser.uid) return;
+      const isSwitchingAccount = loadedUid !== null && loadedUid !== fbUser.uid;
+      loadedUid = fbUser.uid;
+
+      recordAuthLifecycleEvent({
+        event: 'profile_load_started',
+        uid: fbUser.uid,
+        hasCurrentUser: true,
+        detail: { isSwitchingAccount },
+      });
+
+      if (active) {
+        if (isSwitchingAccount) {
+          setCurrentUser(null);
+          setProvisioningDiagnosis(null);
+          clearProtectedState();
+        }
+        setAuthenticatedFirebaseUser({
+          uid: fbUser.uid,
+          email: fbUser.email || '',
+          displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'User',
+        });
+        setProfileLoading(true);
+        setProfileLoadError(null);
+      }
+
+      try {
+        const diagnosis = await loadAuthoritativeFirebaseUser(fbUser, false);
+        recordAuthLifecycleEvent({
+          event: 'profile_load_ok',
+          uid: fbUser.uid,
+          hasCurrentUser: true,
+          detail: {
+            resolvedRole: diagnosis.resolvedRole,
+            active: diagnosis.userProfileActive,
+            issueCount: diagnosis.issues.length,
+          },
+        });
+        recordAuthLifecycleEvent({
+          event: 'role_resolved',
+          uid: fbUser.uid,
+          hasCurrentUser: true,
+          detail: {
+            role: diagnosis.resolvedRole,
+            isFullyProvisionedAdmin: diagnosis.isFullyProvisionedAdmin,
+          },
+        });
+      } catch (error) {
+        loadedUid = null;
+        if (!active) return;
+        const classified = classifyFirestoreError(error, {
+          expectedProjectId: firebaseConfig.projectId,
+          actualProjectId: auth.app.options.projectId,
+          isOffline: !navigator.onLine,
+        });
+        recordAuthLifecycleEvent({
+          event: 'profile_load_failed',
+          uid: fbUser.uid,
+          hasCurrentUser: true,
+          detail: {
+            code: classified.code,
+            state: classified.state,
+            remainedAuthenticated: true,
+          },
+        });
+        console.error('Firebase user profile load error:', classified.code, classified.message);
+        // Keep the user signed into Firebase Auth and show a dedicated recoverable error state
+        // with Retry + Sign Out instead of bouncing them back to the landing page.
+        setCurrentUser(null);
+        setProvisioningDiagnosis(null);
+        setAuthMode('firebase');
+        setProfileLoadError({
+          code: classified.code,
+          message: classified.message,
+          recoveryHint: classified.recoveryHint,
+          missingProfile: classified.code === 'PERMISSION_DENIED',
+        });
+      } finally {
+        if (active) {
+          setProfileLoading(false);
+          setSigningIn(false);
+        }
+      }
+    };
+
+    const tryReleaseGate = () => {
+      if (active && redirectSettled && authStateSettled) {
+        setAuthReady(true);
+      }
+    };
+
+    void (async () => {
+      const redirectOutcome = await resolveGoogleRedirectOnStartup();
+      if (!active) return;
+
+      if (redirectOutcome.errorMessage) {
+        setAuthError(redirectOutcome.errorMessage);
+        setSigningIn(false);
+      } else if (redirectOutcome.user) {
+        latestAuthUser = redirectOutcome.user;
+        await loadUserSafely(redirectOutcome.user);
+      } else if (latestAuthUser) {
+        await loadUserSafely(latestAuthUser);
+      }
+
+      redirectSettled = true;
+      tryReleaseGate();
+    })();
+
+    const unsubscribeAuth = onAuthStateChanged(auth, async (fbUser: FirebaseUser | null) => {
+      if (!active) return;
+      const hadPreviousUser = latestAuthUser !== null;
+      latestAuthUser = fbUser;
+      if (fbUser) {
+        explicitSignOutInFlightRef.current = null;
+        recordAuthLifecycleEvent({
+          event: 'auth_state_changed',
+          uid: fbUser.uid,
+          hasCurrentUser: true,
+          detail: { transition: hadPreviousUser ? 'user_changed_or_restored' : 'signed_in' },
+        });
+        await loadUserSafely(fbUser);
+      } else {
+        const signOutSource = explicitSignOutInFlightRef.current;
+        explicitSignOutInFlightRef.current = null;
+        recordAuthLifecycleEvent({
+          event: 'auth_state_changed',
+          uid: null,
+          hasCurrentUser: false,
+          detail: {
+            source: signOutSource
+              ? `explicit:${signOutSource}`
+              : hadPreviousUser
+                ? 'unexpected_null_auth_state'
+                : 'initial_signed_out',
+          },
+        });
+        loadedUid = null;
+        setAuthenticatedFirebaseUser(null);
+        setProfileLoading(false);
+        setProfileLoadError(null);
+        setProvisioningDiagnosis(null);
+        setAuthMode((prev) => {
+          if (prev === 'firebase') {
+            setCurrentUser(null);
+            clearProtectedState();
+            return null;
+          }
+          return prev;
+        });
+      }
+      authStateSettled = true;
+      tryReleaseGate();
+    });
+
+    const unsubscribeToken = onIdTokenChanged(auth, (fbUser: FirebaseUser | null) => {
+      if (!active) return;
+      recordAuthLifecycleEvent({
+        event: 'id_token_changed',
+        uid: fbUser?.uid ?? null,
+        hasCurrentUser: Boolean(fbUser),
+        detail: { hasUser: Boolean(fbUser) },
+      });
+    });
+
+    return () => {
+      active = false;
+      unsubscribeAuth();
+      unsubscribeToken();
+    };
+  }, [loadAuthoritativeFirebaseUser, clearProtectedState]);
+
+  // Mobile / iPhone Safari foreground resilience:
+  // When returning from background or bfcache restore (`pageshow`), silently check ID token
+  // expiry and refresh if expiring within 5 minutes using a per-UID single-flight refresher
+  // with a 15-second cooldown and active-UID guard (prevents rapid loops & account-switch races).
+  // NEVER calls signOut or clears UI on error.
+  useEffect(() => {
+    if (authMode !== 'firebase') return;
+    const resumeRefresher = createSingleFlightTokenRefresher<boolean>({ minCooldownMs: 15_000 });
+
+    const handleResumeCheck = async (source: 'visibilitychange' | 'pageshow') => {
+      const fbUser = auth.currentUser;
+      const targetUid = fbUser?.uid ?? null;
+      recordAuthLifecycleEvent({
+        event: source === 'pageshow' ? 'pageshow_resume' : 'visibility_resume',
+        uid: targetUid,
+        hasCurrentUser: Boolean(fbUser),
+        detail: {
+          visibilityState: typeof document !== 'undefined' ? document.visibilityState : 'unknown',
+          online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        },
+      });
+      if (!fbUser || !targetUid || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+
+      try {
+        const outcome = await resumeRefresher.run({
+          uid: targetUid,
+          getActiveUid: () => auth.currentUser?.uid ?? null,
+          respectCooldown: true,
+          refreshFn: async () => {
+            const tokenRes = await fbUser.getIdTokenResult();
+            if (auth.currentUser?.uid !== targetUid) return false;
+            const expMs = Date.parse(tokenRes.expirationTime);
+            const remainingMs = Number.isFinite(expMs) ? expMs - Date.now() : 0;
+            if (remainingMs < 5 * 60_000) {
+              recordAuthLifecycleEvent({
+                event: 'token_refresh_started',
+                uid: targetUid,
+                hasCurrentUser: true,
+                detail: { trigger: source, remainingSec: Math.round(remainingMs / 1000) },
+              });
+              await fbUser.getIdToken(true);
+              if (auth.currentUser?.uid !== targetUid) return false;
+              recordAuthLifecycleEvent({
+                event: 'token_refresh_ok',
+                uid: targetUid,
+                hasCurrentUser: true,
+                detail: { trigger: source },
+              });
+              return true;
+            }
+            return false;
+          },
+        });
+        if (outcome.status === 'stale_uid_cancelled') {
+          recordAuthLifecycleEvent({
+            event: 'token_refresh_failed',
+            uid: targetUid,
+            hasCurrentUser: Boolean(auth.currentUser),
+            detail: { trigger: source, reason: 'stale_uid_cancelled_on_account_switch' },
+          });
+        }
+      } catch (err) {
+        recordAuthLifecycleEvent({
+          event: 'token_refresh_failed',
+          uid: targetUid,
+          hasCurrentUser: Boolean(auth.currentUser),
+          detail: {
+            trigger: source,
+            reason: err instanceof Error ? err.message : 'resume_refresh_failed',
+            remainedAuthenticated: true,
+          },
+        });
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void handleResumeCheck('visibilitychange');
+      }
+    };
+    const onPageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted) {
+        void handleResumeCheck('pageshow');
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      resumeRefresher.clearForUid();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, [authMode]);
 
   // Reactive (error-driven, non-polling) check when a protected listener emits permission-denied
   const verifyActiveOnPermissionDenied = useCallback(
-    async (error: unknown, operationType: OperationType, path: string) => {
+    async (
+      error: unknown,
+      operationType: OperationType,
+      path: string,
+      queryScope?: string,
+    ) => {
+      const classified = classifyFirestoreError(error, {
+        expectedProjectId: firebaseConfig.projectId,
+        actualProjectId: auth.app.options.projectId,
+        isOffline: !isOnline,
+      });
+
+      const baseCollection = path.split('/')[0] || path;
+      if (['shops', 'routes', 'visits', 'saleEntries', 'users'].includes(baseCollection)) {
+        updateCollectionDiagnostic(baseCollection, {
+          collectionPath: baseCollection,
+          queryScope: queryScope || baseCollection,
+          state: classified.state,
+          docCount: 0,
+          dataSource: 'none',
+          errorCode: classified.code,
+          errorMessage: classified.message,
+          recoveryHint: classified.recoveryHint,
+          lastSyncMs: Date.now(),
+        });
+      }
+
+      setFirestoreBannerError({
+        code: classified.code,
+        message: `${baseCollection}: ${classified.message}`,
+        recoveryHint: classified.recoveryHint,
+      });
+
       const code =
         error && typeof error === 'object' && 'code' in error
           ? String((error as { code?: unknown }).code)
@@ -533,10 +1219,10 @@ function KaravaliFieldApp() {
       }
       handleFirestoreError(error, operationType, path);
     },
-    [authMode, currentUser, clearProtectedState],
+    [authMode, currentUser, isOnline, clearProtectedState, updateCollectionDiagnostic],
   );
 
-  // Live Firestore subscriptions when signed in with Firebase and approved
+  // Live Firestore subscriptions when signed in with Firebase and provisioned
   useEffect(() => {
     if (!authReady || authMode !== 'firebase' || !currentUser) return;
     if (!currentUser.active && currentUser.role !== 'admin') {
@@ -544,12 +1230,42 @@ function KaravaliFieldApp() {
       setLoadingShops(false);
       return;
     }
+    if (
+      provisioningDiagnosis &&
+      provisioningDiagnosis.resolvedRole === 'unprovisioned'
+    ) {
+      clearProtectedState();
+      setLoadingShops(false);
+      return;
+    }
 
     setLoadingShops(true);
+    setFirestoreBannerError(null);
     const unsubs: (() => void)[] = [];
+    const orgId = activeOrganizationId;
+
+    const markLoading = (collectionPath: string, queryScope: string) => {
+      updateCollectionDiagnostic(collectionPath, {
+        collectionPath,
+        queryScope,
+        state: 'loading',
+        docCount: 0,
+        dataSource: 'none',
+        errorCode: null,
+        errorMessage: null,
+        recoveryHint: null,
+        lastSyncMs: null,
+      });
+    };
 
     if (currentUser.role === 'admin') {
-      const shopsQuery = query(collection(db, 'shops'), limit(200));
+      const shopsScope = `organizationId == ${orgId} (all org shops)`;
+      markLoading('shops', shopsScope);
+      const shopsQuery = query(
+        collection(db, 'shops'),
+        where('organizationId', '==', orgId),
+        limit(200),
+      );
       unsubs.push(
         onSnapshot(
           shopsQuery,
@@ -559,32 +1275,61 @@ function KaravaliFieldApp() {
               .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
             setShops(list);
             setLoadingShops(false);
+            updateCollectionDiagnostic('shops', {
+              collectionPath: 'shops',
+              queryScope: shopsScope,
+              state: list.length > 0 ? 'loaded_records' : 'loaded_empty',
+              docCount: list.length,
+              dataSource: snap.metadata.fromCache ? 'cache' : 'server',
+              errorCode: null,
+              errorMessage: null,
+              recoveryHint: null,
+              lastSyncMs: Date.now(),
+            });
           },
           (error) => {
             setLoadingShops(false);
-            void verifyActiveOnPermissionDenied(error, OperationType.LIST, 'shops');
+            void verifyActiveOnPermissionDenied(error, OperationType.LIST, 'shops', shopsScope);
           },
         ),
       );
     } else {
-      // Salesman reads only own shops AND shops on currently assigned routes
+      // Salesman reads only own org shops created by self AND shops on currently assigned routes
+      const salesmanShopsScope = `organizationId == ${orgId} & (createdByUid == self || assignedSalesmanUids contains self)`;
+      markLoading('shops', salesmanShopsScope);
       let ownShops: Shop[] = [];
       let assignedShops: Shop[] = [];
+      let ownFromCache = true;
+      let assignedFromCache = true;
       const emitMerged = () => {
         const merged = new Map<string, Shop>();
         for (const s of ownShops) merged.set(s.id, s);
         for (const s of assignedShops) merged.set(s.id, s);
-        setShops(Array.from(merged.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs));
+        const list = Array.from(merged.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+        setShops(list);
         setLoadingShops(false);
+        updateCollectionDiagnostic('shops', {
+          collectionPath: 'shops',
+          queryScope: salesmanShopsScope,
+          state: list.length > 0 ? 'loaded_records' : 'loaded_empty',
+          docCount: list.length,
+          dataSource: !ownFromCache || !assignedFromCache ? 'server' : 'cache',
+          errorCode: null,
+          errorMessage: null,
+          recoveryHint: null,
+          lastSyncMs: Date.now(),
+        });
       };
 
       const ownQuery = query(
         collection(db, 'shops'),
+        where('organizationId', '==', orgId),
         where('createdByUid', '==', currentUser.uid),
         limit(200),
       );
       const assignedQuery = query(
         collection(db, 'shops'),
+        where('organizationId', '==', orgId),
         where('assignedSalesmanUids', 'array-contains', currentUser.uid),
         limit(200),
       );
@@ -593,12 +1338,13 @@ function KaravaliFieldApp() {
         onSnapshot(
           ownQuery,
           (snap) => {
+            ownFromCache = snap.metadata.fromCache;
             ownShops = snap.docs.map((d) => docToShop(d.id, d.data() as Record<string, unknown>));
             emitMerged();
           },
           (error) => {
             setLoadingShops(false);
-            handleFirestoreError(error, OperationType.LIST, 'shops');
+            void verifyActiveOnPermissionDenied(error, OperationType.LIST, 'shops', salesmanShopsScope);
           },
         ),
       );
@@ -606,46 +1352,132 @@ function KaravaliFieldApp() {
         onSnapshot(
           assignedQuery,
           (snap) => {
+            assignedFromCache = snap.metadata.fromCache;
             assignedShops = snap.docs.map((d) => docToShop(d.id, d.data() as Record<string, unknown>));
             emitMerged();
           },
           (error) => {
             setLoadingShops(false);
-            handleFirestoreError(error, OperationType.LIST, 'shops');
+            void verifyActiveOnPermissionDenied(error, OperationType.LIST, 'shops', salesmanShopsScope);
           },
         ),
       );
     }
 
-    // Routes subscription
-    const routesQuery =
-      currentUser.role === 'admin'
-        ? query(collection(db, 'routes'), limit(100))
-        : query(
-            collection(db, 'routes'),
-            where('salesmanUid', '==', currentUser.uid),
-            limit(50),
-          );
-    unsubs.push(
-      onSnapshot(
-        routesQuery,
-        (snap) => {
-          setRoutes(
-            snap.docs
+    // Routes subscription (supports single-salesman and multi-salesman shared routes)
+    if (currentUser.role === 'admin') {
+      const routesScope = `organizationId == ${orgId} (all org routes)`;
+      markLoading('routes', routesScope);
+      const routesQuery = query(
+        collection(db, 'routes'),
+        where('organizationId', '==', orgId),
+        limit(100),
+      );
+      unsubs.push(
+        onSnapshot(
+          routesQuery,
+          (snap) => {
+            const list = snap.docs
               .map((d) => docToRoute(d.id, d.data() as Record<string, unknown>))
-              .sort((a, b) => a.name.localeCompare(b.name)),
-          );
-        },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'routes'),
-      ),
-    );
+              .sort((a, b) => a.name.localeCompare(b.name));
+            setRoutes(list);
+            updateCollectionDiagnostic('routes', {
+              collectionPath: 'routes',
+              queryScope: routesScope,
+              state: list.length > 0 ? 'loaded_records' : 'loaded_empty',
+              docCount: list.length,
+              dataSource: snap.metadata.fromCache ? 'cache' : 'server',
+              errorCode: null,
+              errorMessage: null,
+              recoveryHint: null,
+              lastSyncMs: Date.now(),
+            });
+          },
+          (error) => {
+            void verifyActiveOnPermissionDenied(error, OperationType.LIST, 'routes', routesScope);
+          },
+        ),
+      );
+    } else {
+      const routesScope = `organizationId == ${orgId} & (salesmanUid == self || salesmanUids contains self)`;
+      markLoading('routes', routesScope);
+      let primaryRoutes: RoutePlan[] = [];
+      let sharedRoutes: RoutePlan[] = [];
+      let primaryFromCache = false;
+      let sharedFromCache = false;
+
+      const emitMergedRoutes = () => {
+        const merged = new Map<string, RoutePlan>();
+        for (const r of primaryRoutes) merged.set(r.id, r);
+        for (const r of sharedRoutes) merged.set(r.id, r);
+        const list = Array.from(merged.values()).sort((a, b) => a.name.localeCompare(b.name));
+        setRoutes(list);
+        updateCollectionDiagnostic('routes', {
+          collectionPath: 'routes',
+          queryScope: routesScope,
+          state: list.length > 0 ? 'loaded_records' : 'loaded_empty',
+          docCount: list.length,
+          dataSource: primaryFromCache && sharedFromCache ? 'cache' : 'server',
+          errorCode: null,
+          errorMessage: null,
+          recoveryHint: null,
+          lastSyncMs: Date.now(),
+        });
+      };
+
+      const primaryRoutesQuery = query(
+        collection(db, 'routes'),
+        where('organizationId', '==', orgId),
+        where('salesmanUid', '==', currentUser.uid),
+        limit(50),
+      );
+      const sharedRoutesQuery = query(
+        collection(db, 'routes'),
+        where('organizationId', '==', orgId),
+        where('salesmanUids', 'array-contains', currentUser.uid),
+        limit(50),
+      );
+
+      unsubs.push(
+        onSnapshot(
+          primaryRoutesQuery,
+          (snap) => {
+            primaryFromCache = snap.metadata.fromCache;
+            primaryRoutes = snap.docs.map((d) => docToRoute(d.id, d.data() as Record<string, unknown>));
+            emitMergedRoutes();
+          },
+          (error) => {
+            void verifyActiveOnPermissionDenied(error, OperationType.LIST, 'routes', routesScope);
+          },
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
+          sharedRoutesQuery,
+          (snap) => {
+            sharedFromCache = snap.metadata.fromCache;
+            sharedRoutes = snap.docs.map((d) => docToRoute(d.id, d.data() as Record<string, unknown>));
+            emitMergedRoutes();
+          },
+          (error) => {
+            void verifyActiveOnPermissionDenied(error, OperationType.LIST, 'routes', routesScope);
+          },
+        ),
+      );
+    }
 
     // Visits subscription
+    const visitsScope =
+      currentUser.role === 'admin'
+        ? `organizationId == ${orgId} (all org visits)`
+        : `organizationId == ${orgId} & salesmanUid == self`;
+    markLoading('visits', visitsScope);
     const visitsQuery =
       currentUser.role === 'admin'
-        ? query(collection(db, 'visits'), limit(300))
+        ? query(collection(db, 'visits'), where('organizationId', '==', orgId), limit(300))
         : query(
             collection(db, 'visits'),
+            where('organizationId', '==', orgId),
             where('salesmanUid', '==', currentUser.uid),
             limit(200),
           );
@@ -653,14 +1485,24 @@ function KaravaliFieldApp() {
       onSnapshot(
         visitsQuery,
         (snap) => {
-          setVisits(
-            snap.docs
-              .map((d) => docToVisit(d.id, d.data() as Record<string, unknown>))
-              .sort((a, b) => b.updatedAtMs - a.updatedAtMs),
-          );
+          const list = snap.docs
+            .map((d) => docToVisit(d.id, d.data() as Record<string, unknown>))
+            .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+          setVisits(list);
+          updateCollectionDiagnostic('visits', {
+            collectionPath: 'visits',
+            queryScope: visitsScope,
+            state: list.length > 0 ? 'loaded_records' : 'loaded_empty',
+            docCount: list.length,
+            dataSource: snap.metadata.fromCache ? 'cache' : 'server',
+            errorCode: null,
+            errorMessage: null,
+            recoveryHint: null,
+            lastSyncMs: Date.now(),
+          });
         },
         (error) => {
-          void verifyActiveOnPermissionDenied(error, OperationType.LIST, 'visits');
+          void verifyActiveOnPermissionDenied(error, OperationType.LIST, 'visits', visitsScope);
         },
       ),
     );
@@ -676,12 +1518,18 @@ function KaravaliFieldApp() {
       ),
     );
 
-    // Sale entries subscription (admin all, salesman own)
+    // Sale entries subscription (admin all in org, salesman own in org)
+    const salesScope =
+      currentUser.role === 'admin'
+        ? `organizationId == ${orgId} (all org sales)`
+        : `organizationId == ${orgId} & salesmanUid == self`;
+    markLoading('saleEntries', salesScope);
     const salesQuery =
       currentUser.role === 'admin'
-        ? query(collection(db, 'saleEntries'), limit(500))
+        ? query(collection(db, 'saleEntries'), where('organizationId', '==', orgId), limit(500))
         : query(
             collection(db, 'saleEntries'),
+            where('organizationId', '==', orgId),
             where('salesmanUid', '==', currentUser.uid),
             limit(300),
           );
@@ -689,53 +1537,112 @@ function KaravaliFieldApp() {
       onSnapshot(
         salesQuery,
         (snap) => {
-          setSales(
-            snap.docs
-              .map((d) => docToSaleEntry(d.id, d.data() as Record<string, unknown>))
-              .sort((a, b) => b.updatedAtMs - a.updatedAtMs),
-          );
+          const list = snap.docs
+            .map((d) => docToSaleEntry(d.id, d.data() as Record<string, unknown>))
+            .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+          setSales(list);
+          updateCollectionDiagnostic('saleEntries', {
+            collectionPath: 'saleEntries',
+            queryScope: salesScope,
+            state: list.length > 0 ? 'loaded_records' : 'loaded_empty',
+            docCount: list.length,
+            dataSource: snap.metadata.fromCache ? 'cache' : 'server',
+            errorCode: null,
+            errorMessage: null,
+            recoveryHint: null,
+            lastSyncMs: Date.now(),
+          });
         },
         (error) => {
-          void verifyActiveOnPermissionDenied(error, OperationType.LIST, 'saleEntries');
+          void verifyActiveOnPermissionDenied(error, OperationType.LIST, 'saleEntries', salesScope);
         },
       ),
     );
 
-    let active = true;
     if (currentUser.role === 'admin') {
-      getDocs(query(collection(db, 'users'), limit(100)))
-        .then((snap) => {
-          if (!active) return;
-          setTeamUsers(
-            snap.docs.map((d) => {
-              const data = d.data();
+      const usersScope = `organizationId == ${orgId} (org team live)`;
+      markLoading('users', usersScope);
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'users'), where('organizationId', '==', orgId), limit(250)),
+          (snap) => {
+            const list: AppUser[] = snap.docs.map((d) => {
+              const data = d.data() as Record<string, unknown>;
+              const role: UserProfileRole =
+                data.role === 'admin'
+                  ? 'admin'
+                  : data.role === 'salesman'
+                    ? 'salesman'
+                    : 'pending';
+              const isActive = role !== 'pending' && data.active === true;
               return {
                 uid: d.id,
                 email: String(data.email || ''),
                 displayName: String(data.displayName || ''),
                 phone: String(data.phone || ''),
-                role: data.role === 'admin' ? 'admin' : 'salesman',
-                active: data.active === true,
+                role,
+                active: isActive,
+                accountStatus: normalizeAccountStatus(data.accountStatus, isActive, role),
+                assignedWarehouseId:
+                  typeof data.assignedWarehouseId === 'string' && data.assignedWarehouseId
+                    ? data.assignedWarehouseId
+                    : undefined,
+                approvedByUid:
+                  typeof data.approvedByUid === 'string' && data.approvedByUid
+                    ? data.approvedByUid
+                    : undefined,
+                rejectionReason:
+                  typeof data.rejectionReason === 'string' && data.rejectionReason
+                    ? data.rejectionReason
+                    : undefined,
+                organizationId: normalizeOrganizationId(data.organizationId) ?? orgId,
+                createdAt: tsToOptionalIso(data.createdAt),
+                updatedAt: tsToOptionalIso(data.updatedAt),
               };
-            }),
-          );
-        })
-        .catch((error) => handleFirestoreError(error, OperationType.LIST, 'users'));
+            });
+            setTeamUsers(list);
+            updateCollectionDiagnostic('users', {
+              collectionPath: 'users',
+              queryScope: usersScope,
+              state: list.length > 0 ? 'loaded_records' : 'loaded_empty',
+              docCount: list.length,
+              dataSource: snap.metadata.fromCache ? 'cache' : 'server',
+              errorCode: null,
+              errorMessage: null,
+              recoveryHint: null,
+              lastSyncMs: Date.now(),
+            });
+          },
+          (error) => {
+            void verifyActiveOnPermissionDenied(error, OperationType.LIST, 'users', usersScope);
+          },
+        ),
+      );
     } else {
       setTeamUsers([currentUser]);
     }
 
     return () => {
-      active = false;
       unsubs.forEach((u) => u());
     };
-  }, [authReady, authMode, currentUser, clearProtectedState, verifyActiveOnPermissionDenied]);
+  }, [
+    authReady,
+    authMode,
+    currentUser,
+    activeOrganizationId,
+    provisioningDiagnosis,
+    subscriptionRetryNonce,
+    clearProtectedState,
+    verifyActiveOnPermissionDenied,
+    updateCollectionDiagnostic,
+  ]);
 
   // Complete cursor-paginated load for Sheet & Daily Closeout (eliminates 300/500 truncation).
-  // Uses orderBy(documentId()) + startAfter(cursor) so legacy docs missing routeDate/updatedAt are included.
+  // Uses organizationId + orderBy(documentId()) + startAfter(cursor).
   useEffect(() => {
     if (!authReady || authMode !== 'firebase' || !currentUser || activeTab !== 'sheet') return;
     if (!currentUser.active && currentUser.role !== 'admin') return;
+    if (provisioningDiagnosis && provisioningDiagnosis.resolvedRole === 'unprovisioned') return;
 
     let cancelled = false;
     setSheetLoading(true);
@@ -744,13 +1651,20 @@ function KaravaliFieldApp() {
 
     const isAdminUser = currentUser.role === 'admin';
     const uid = currentUser.uid;
+    const orgId = activeOrganizationId;
 
     const loadVisits = fetchAllCursorPages<VisitRecord, QueryDocumentSnapshot>({
       pageSize: 250,
       fetchPage: async (cursor, pageSize) => {
         const constraints = isAdminUser
-          ? [orderBy(documentId()), ...(cursor ? [startAfter(cursor)] : []), limit(pageSize)]
+          ? [
+              where('organizationId', '==', orgId),
+              orderBy(documentId()),
+              ...(cursor ? [startAfter(cursor)] : []),
+              limit(pageSize),
+            ]
           : [
+              where('organizationId', '==', orgId),
               where('salesmanUid', '==', uid),
               orderBy(documentId()),
               ...(cursor ? [startAfter(cursor)] : []),
@@ -769,8 +1683,14 @@ function KaravaliFieldApp() {
       pageSize: 250,
       fetchPage: async (cursor, pageSize) => {
         const constraints = isAdminUser
-          ? [orderBy(documentId()), ...(cursor ? [startAfter(cursor)] : []), limit(pageSize)]
+          ? [
+              where('organizationId', '==', orgId),
+              orderBy(documentId()),
+              ...(cursor ? [startAfter(cursor)] : []),
+              limit(pageSize),
+            ]
           : [
+              where('organizationId', '==', orgId),
               where('salesmanUid', '==', uid),
               orderBy(documentId()),
               ...(cursor ? [startAfter(cursor)] : []),
@@ -794,8 +1714,12 @@ function KaravaliFieldApp() {
       })
       .catch((err) => {
         if (cancelled) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        setSheetLoadError(msg);
+        const classified = classifyFirestoreError(err, {
+          expectedProjectId: firebaseConfig.projectId,
+          actualProjectId: auth.app.options.projectId,
+          isOffline: !isOnline,
+        });
+        setSheetLoadError(`${classified.code}: ${classified.message} ${classified.recoveryHint}`);
         void verifyActiveOnPermissionDenied(err, OperationType.LIST, 'visits/saleEntries');
       })
       .finally(() => {
@@ -805,7 +1729,17 @@ function KaravaliFieldApp() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, authMode, currentUser, activeTab, sheetReloadToken, verifyActiveOnPermissionDenied]);
+  }, [
+    authReady,
+    authMode,
+    currentUser,
+    activeOrganizationId,
+    provisioningDiagnosis,
+    activeTab,
+    sheetReloadToken,
+    isOnline,
+    verifyActiveOnPermissionDenied,
+  ]);
 
   // Load compressed shop photos from Firestore shopPhotos collection on demand
   useEffect(() => {
@@ -841,30 +1775,25 @@ function KaravaliFieldApp() {
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
     setAuthError(null);
+    let redirecting = false;
     try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const code =
-        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
-      if (code === 'auth/unauthorized-domain') {
+      const result = await signInWithGoogleAdaptive();
+      redirecting = result.method === 'redirect' || result.method === 'redirect_fallback';
+      if (result.method === 'cancelled') {
         setAuthError(
-          `Domain "${window.location.hostname}" is not authorized yet. Add it in Firebase Console → Authentication → Settings → Authorized domains.`,
+          'Google sign-in was cancelled. Click "Continue with Google" whenever you are ready to try again.',
         );
-      } else if (code === 'auth/operation-not-allowed') {
+      } else if (result.method === 'popup_blocked_cross_origin') {
         setAuthError(
-          'Google Sign-In is not enabled yet. Enable Google under Firebase Console → Authentication → Sign-in method.',
-        );
-      } else if (code === 'auth/popup-blocked') {
-        setAuthError('Popup was blocked by the browser. Please allow popups for this site and try again.');
-      } else if (code === 'auth/popup-closed-by-user') {
-        setAuthError('Sign-in popup was closed before completing.');
-      } else {
-        setAuthError(
-          err instanceof Error ? err.message : 'Google sign-in was cancelled or blocked.',
+          'Your browser blocked the Google sign-in pop-up. Allow pop-ups for this site (on iPhone: Settings → Safari → Block Pop-ups Off) and tap "Continue with Google" again.',
         );
       }
+    } catch (err) {
+      setAuthError(formatGoogleAuthError(err, window.location.hostname));
     } finally {
-      setSigningIn(false);
+      if (!redirecting) {
+        setSigningIn(false);
+      }
     }
   };
 
@@ -922,40 +1851,110 @@ function KaravaliFieldApp() {
     }
   };
 
-  const handleRefreshApprovalStatus = async () => {
-    if (authMode !== 'firebase' || !currentUser) return;
+  const handleForceRefreshPermissions = useCallback(async () => {
+    if (authMode === 'preview') {
+      showToast('Preview mode uses local browser storage — no Firebase token to refresh.');
+      return;
+    }
+    const fbUser = auth.currentUser;
+    if (!fbUser) {
+      showToast('No signed-in Firebase user found. Please sign in again.');
+      return;
+    }
     setCheckingApproval(true);
+    setProfileLoadError(null);
     try {
-      const snap = await getDoc(doc(db, 'users', currentUser.uid));
-      if (!snap.exists()) {
-        showToast(t.waitingApprovalStillPending);
-        return;
-      }
-      const data = snap.data();
-      const nextRole: UserRole = data.role === 'admin' ? 'admin' : 'salesman';
-      const nextActive = data.active === true || nextRole === 'admin';
-      setCurrentUser((prev) =>
-        prev
-          ? {
-              ...prev,
-              role: nextRole,
-              active: nextActive,
-              displayName: String(data.displayName || prev.displayName),
-              phone: String(data.phone || prev.phone),
-            }
-          : prev,
-      );
-      if (!nextActive) {
+      await forceRefreshFirebaseIdToken();
+      const diagnosis = await loadAuthoritativeFirebaseUser(fbUser, true);
+      setSubscriptionRetryNonce((n) => n + 1);
+      if (diagnosis.isFullyProvisionedAdmin) {
+        showToast('Permissions refreshed. Admin claim and organisation access are active.');
+      } else if (diagnosis.resolvedRole === 'salesman' && diagnosis.userProfileActive) {
+        showToast('Permissions refreshed. Salesman access is active.');
+      } else if (diagnosis.issues.length > 0) {
+        showToast(`Permissions checked: ${diagnosis.issues[0].title}`);
+      } else {
         showToast(t.waitingApprovalStillPending);
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `users/${currentUser.uid}`);
+      const classified = classifyFirestoreError(error, {
+        expectedProjectId: firebaseConfig.projectId,
+        actualProjectId: auth.app.options.projectId,
+        isOffline: !isOnline,
+      });
+      setProfileLoadError({
+        code: classified.code,
+        message: classified.message,
+        recoveryHint: classified.recoveryHint,
+        missingProfile: classified.code === 'PERMISSION_DENIED',
+      });
+      setFirestoreBannerError({
+        code: classified.code,
+        message: classified.message,
+        recoveryHint: classified.recoveryHint,
+      });
+      showToast(`${classified.code}: ${classified.message}`);
     } finally {
       setCheckingApproval(false);
     }
+  }, [authMode, isOnline, loadAuthoritativeFirebaseUser, showToast, t.waitingApprovalStillPending]);
+
+  const handleRefreshApprovalStatus = async () => {
+    await handleForceRefreshPermissions();
   };
 
+  const handleRunServerReadCheck = useCallback(async (): Promise<{
+    ok: boolean;
+    source: 'server' | 'cache' | 'local' | 'error';
+    docCount: number;
+    errorCode?: string;
+    message: string;
+    checkedAtMs: number;
+  }> => {
+    const checkedAtMs = Date.now();
+    if (authMode !== 'firebase') {
+      return {
+        ok: true,
+        source: 'local',
+        docCount: shops.length,
+        message: `Preview mode (localStorage). ${shops.length} local shop(s) present. No Firestore server query executed.`,
+        checkedAtMs,
+      };
+    }
+    try {
+      const snap = await getDocsFromServer(
+        query(
+          collection(db, 'shops'),
+          where('organizationId', '==', activeOrganizationId),
+          limit(50),
+        ),
+      );
+      return {
+        ok: true,
+        source: snap.metadata.fromCache ? 'cache' : 'server',
+        docCount: snap.size,
+        message: `Live Firestore server read succeeded for organizationId "${activeOrganizationId}" (${snap.size} shop doc(s)).`,
+        checkedAtMs,
+      };
+    } catch (error) {
+      const classified = classifyFirestoreError(error, {
+        expectedProjectId: firebaseConfig.projectId,
+        actualProjectId: auth.app.options.projectId,
+        isOffline: !isOnline,
+      });
+      return {
+        ok: false,
+        source: 'error',
+        docCount: 0,
+        errorCode: classified.code,
+        message: `${classified.message} ${classified.recoveryHint}`,
+        checkedAtMs,
+      };
+    }
+  }, [authMode, shops.length, activeOrganizationId, isOnline]);
+
   const handleSignOut = async () => {
+    const signingOutUid = currentUser?.uid ?? authenticatedFirebaseUser?.uid ?? auth.currentUser?.uid ?? null;
     if (currentUser) {
       const summary = summarizeQueueForUser(currentUser.uid, offlineOps);
       if (summary.totalUnsynced > 0) {
@@ -965,10 +1964,25 @@ function KaravaliFieldApp() {
       }
       clearSyncedForUserOnLogout(currentUser.uid);
     }
-    if (authMode === 'firebase') {
+    recordAuthLifecycleEvent({
+      event: 'explicit_signout',
+      uid: signingOutUid,
+      hasCurrentUser: false,
+      detail: {
+        source: 'user_clicked_sign_out',
+        authMode: authMode ?? 'unknown',
+      },
+    });
+    if (authMode === 'firebase' || authenticatedFirebaseUser || auth.currentUser) {
+      explicitSignOutInFlightRef.current = 'user_clicked_sign_out';
       await firebaseSignOut(auth);
     }
     setOfflineOps(loadOfflineOperations());
+    setAuthenticatedFirebaseUser(null);
+    setProfileLoading(false);
+    setProfileLoadError(null);
+    setProvisioningDiagnosis(null);
+    setAuthError(null);
     setAuthMode(null);
     setCurrentUser(null);
     clearProtectedState();
@@ -1025,6 +2039,7 @@ function KaravaliFieldApp() {
                 photoRefStr = makeShopPhotoRef(shopId);
                 batch.set(doc(db, 'shopPhotos', shopId), {
                   shopId,
+                  organizationId: activeOrganizationId,
                   ownerUid: currentUser.uid,
                   mimeType: 'image/jpeg',
                   dataUrl: item.localPhotoDataUrl,
@@ -1056,6 +2071,7 @@ function KaravaliFieldApp() {
               } else {
                 batch.set(shopRef, {
                   id: shopId,
+                  organizationId: item.shop.organizationId || activeOrganizationId,
                   clientId: item.clientId,
                   shopName: item.shop.shopName,
                   ownerName: item.shop.ownerName,
@@ -1072,13 +2088,14 @@ function KaravaliFieldApp() {
                   addressStatus: item.shop.addressStatus,
                   photoUrl: photoRefStr.slice(0, 300),
                   remarks: (item.shop.remarks || '').slice(0, 500),
-                  status: currentUser.role === 'admin' ? 'approved' : 'pending_approval',
+                  status: 'active',
                   createdByUid: currentUser.uid,
                   createdByName: currentUser.displayName,
-                  createdByRole: currentUser.role,
-                  approvedByUid: currentUser.role === 'admin' ? currentUser.uid : '',
+                  createdByRole: currentUser.role === 'admin' ? 'admin' : 'salesman',
+                  approvedByUid: '',
                   rejectionReason: '',
-                  assignedSalesmanUids: [],
+                  assignedSalesmanUids: item.shop.assignedSalesmanUids || [],
+                  ...(item.shop.routeId ? { routeId: item.shop.routeId } : {}),
                   createdAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
                 });
@@ -1114,6 +2131,7 @@ function KaravaliFieldApp() {
                 const batch = writeBatch(db);
                 batch.set(visitRef, {
                   id: p.visitId,
+                  organizationId: activeOrganizationId,
                   routeId: p.route.id,
                   routeName: p.route.name,
                   routeDate: p.routeDate,
@@ -1147,6 +2165,7 @@ function KaravaliFieldApp() {
                   updatedAt: serverTimestamp(),
                 });
                 batch.set(doc(db, 'activeVisits', currentUser.uid), {
+                  organizationId: activeOrganizationId,
                   salesmanUid: currentUser.uid,
                   visitId: p.visitId,
                   routeId: p.route.id,
@@ -1183,6 +2202,7 @@ function KaravaliFieldApp() {
               } else if (p.mode === 'skip') {
                 await setDoc(visitRef, {
                   id: p.visitId,
+                  organizationId: activeOrganizationId,
                   routeId: p.route.id,
                   routeName: p.route.name,
                   routeDate: p.routeDate,
@@ -1250,6 +2270,7 @@ function KaravaliFieldApp() {
               } else {
                 await setDoc(saleRef, {
                   id: p.saleId,
+                  organizationId: activeOrganizationId,
                   visitId: p.visit.id,
                   routeId: p.visit.routeId,
                   routeName: p.visit.routeName,
@@ -1301,7 +2322,7 @@ function KaravaliFieldApp() {
       setSyncingQueue(false);
       releaseSyncLock(holderId);
     }
-  }, [isOnline, authMode, currentUser, t.syncConflictNote]);
+  }, [isOnline, authMode, currentUser, activeOrganizationId, t.syncConflictNote]);
 
   const userOfflineOps = useMemo(
     () => (currentUser ? getOperationsForUser(currentUser.uid, offlineOps) : []),
@@ -1329,7 +2350,7 @@ function KaravaliFieldApp() {
       : undefined;
     const permittedSelectedRoute =
       candidateRoute &&
-      (currentUser.role === 'admin' || candidateRoute.salesmanUid === currentUser.uid)
+      (currentUser.role === 'admin' || isSalesmanAssignedToRoute(candidateRoute, currentUser.uid))
         ? candidateRoute
         : undefined;
 
@@ -1337,13 +2358,13 @@ function KaravaliFieldApp() {
       throw new Error('Selected route is not permitted for your account.');
     }
 
-    // Phase 5.5: Immediate active availability when created on a permitted route (even by salesman).
+    if (!isEditing && currentUser.role === 'salesman' && !permittedSelectedRoute) {
+      throw new Error('Salesmen must select one of their assigned routes when adding a new shop.');
+    }
+
+    // Phase 5.9: No approval workflow — all newly created shops are immediately active.
     const initialStatus: ShopStatus =
-      isEditing && editingShop
-        ? editingShop.status
-        : currentUser.role === 'admin' || Boolean(permittedSelectedRoute)
-          ? 'approved'
-          : 'pending_approval';
+      isEditing && editingShop ? editingShop.status : 'active';
 
     if (draft.localPhotoDataUrl && authMode === 'firebase') {
       const sizeBytes = estimateDataUrlBytes(draft.localPhotoDataUrl);
@@ -1363,11 +2384,17 @@ function KaravaliFieldApp() {
       isEditing && editingShop
         ? editingShop.assignedSalesmanUids || []
         : permittedSelectedRoute
-          ? [permittedSelectedRoute.salesmanUid]
+          ? getRouteAssignedSalesmanUids(permittedSelectedRoute)
           : [];
+
+    const shopOrgId =
+      isEditing && editingShop?.organizationId
+        ? editingShop.organizationId
+        : activeOrganizationId;
 
     const shopRecord: Shop = {
       id: shopId,
+      organizationId: shopOrgId,
       clientId: draft.clientId,
       shopName: draft.shopName,
       ownerName: draft.ownerName,
@@ -1393,9 +2420,12 @@ function KaravaliFieldApp() {
       status: initialStatus,
       createdByUid: editingShop ? editingShop.createdByUid : currentUser.uid,
       createdByName: editingShop ? editingShop.createdByName : currentUser.displayName,
-      createdByRole: editingShop ? editingShop.createdByRole : currentUser.role,
-      approvedByUid:
-        editingShop ? editingShop.approvedByUid : initialStatus === 'approved' ? currentUser.uid : '',
+      createdByRole: editingShop
+        ? editingShop.createdByRole
+        : currentUser.role === 'admin'
+          ? 'admin'
+          : 'salesman',
+      approvedByUid: editingShop ? editingShop.approvedByUid : '',
       rejectionReason: editingShop ? editingShop.rejectionReason : '',
       createdAtMs: editingShop ? editingShop.createdAtMs : now,
       updatedAtMs: now,
@@ -1469,6 +2499,7 @@ function KaravaliFieldApp() {
           } else {
             batch.set(photoDocRef, {
               shopId: targetShopId,
+              organizationId: shopOrgId,
               ownerUid: isEditing && editingShop ? editingShop.createdByUid : currentUser.uid,
               mimeType: 'image/jpeg',
               dataUrl: draft.localPhotoDataUrl,
@@ -1505,11 +2536,12 @@ function KaravaliFieldApp() {
             const logId = generateClientId('slog');
             batch.set(doc(db, 'shopChangeLogs', logId), {
               id: logId,
+              organizationId: shopOrgId,
               shopId: editingShop.id,
               shopName: shopRecord.shopName,
               changedByUid: currentUser.uid,
               changedByName: currentUser.displayName,
-              changedByRole: currentUser.role,
+              changedByRole: currentUser.role === 'admin' ? 'admin' : 'salesman',
               changes: shopChanges,
               changedAt: serverTimestamp(),
             });
@@ -1517,6 +2549,7 @@ function KaravaliFieldApp() {
         } else {
           batch.set(doc(db, 'shops', shopId), {
             id: shopId,
+            organizationId: shopOrgId,
             clientId: shopRecord.clientId,
             shopName: shopRecord.shopName,
             ownerName: shopRecord.ownerName,
@@ -1533,11 +2566,11 @@ function KaravaliFieldApp() {
             addressStatus: shopRecord.addressStatus,
             photoUrl: shopRecord.photoUrl.slice(0, 300),
             remarks: (shopRecord.remarks || '').slice(0, 500),
-            status: initialStatus,
+            status: 'active',
             createdByUid: currentUser.uid,
             createdByName: currentUser.displayName,
-            createdByRole: currentUser.role,
-            approvedByUid: initialStatus === 'approved' ? currentUser.uid : '',
+            createdByRole: currentUser.role === 'admin' ? 'admin' : 'salesman',
+            approvedByUid: '',
             rejectionReason: '',
             assignedSalesmanUids,
             ...(permittedSelectedRoute ? { routeId: permittedSelectedRoute.id } : {}),
@@ -1602,11 +2635,12 @@ function KaravaliFieldApp() {
       if (isEditing && editingShop && shopChanges.length > 0) {
         const logEntry: ShopChangeLog = {
           id: generateClientId('slog'),
+          organizationId: shopOrgId,
           shopId: editingShop.id,
           shopName: localRecord.shopName,
           changedByUid: currentUser.uid,
           changedByName: currentUser.displayName,
-          changedByRole: currentUser.role,
+          changedByRole: currentUser.role === 'admin' ? 'admin' : 'salesman',
           changes: shopChanges,
           changedAtMs: now,
         };
@@ -1618,18 +2652,19 @@ function KaravaliFieldApp() {
       } else if (!isEditing) {
         const logEntry: ShopChangeLog = {
           id: generateClientId('slog'),
+          organizationId: shopOrgId,
           shopId: localRecord.id,
           shopName: localRecord.shopName,
           changedByUid: currentUser.uid,
           changedByName: currentUser.displayName,
-          changedByRole: currentUser.role,
+          changedByRole: currentUser.role === 'admin' ? 'admin' : 'salesman',
           changes: [
             {
               field: 'created',
               oldValue: '',
               newValue: permittedSelectedRoute
                 ? `Active on route ${permittedSelectedRoute.name}`
-                : localRecord.status,
+                : 'active',
             },
           ],
           changedAtMs: now,
@@ -1643,64 +2678,32 @@ function KaravaliFieldApp() {
     }
 
     setSelectedShopId(shopRecord.id);
-    showToast(initialStatus === 'approved' ? t.shopSavedApproved : t.shopSavedPending);
+    showToast(isEditing ? 'Shop updated.' : 'Shop saved and active immediately.');
   };
 
-  const handleApproveShop = async (shop: Shop) => {
+  const handleToggleShopActive = async (shop: Shop) => {
     if (!currentUser || currentUser.role !== 'admin') return;
+    const nextStatus: ShopStatus = isShopActiveForDisplay(shop) ? 'inactive' : 'active';
     if (authMode === 'firebase') {
       try {
         await updateDoc(doc(db, 'shops', shop.id), {
-          status: 'approved',
-          approvedByUid: currentUser.uid,
-          rejectionReason: '',
+          status: nextStatus,
           updatedAt: serverTimestamp(),
         });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `shops/${shop.id}`);
+        return;
       }
     } else {
       setShops((prev) => {
         const next = prev.map((s) =>
-          s.id === shop.id
-            ? { ...s, status: 'approved' as ShopStatus, approvedByUid: currentUser.uid, rejectionReason: '', updatedAtMs: Date.now() }
-            : s,
+          s.id === shop.id ? { ...s, status: nextStatus, updatedAtMs: Date.now() } : s,
         );
         saveStoredJson(PREVIEW_SHOPS_KEY, next);
         return next;
       });
     }
-    showToast(t.shopApprovedToast);
-  };
-
-  const handleRejectShop = async (shop: Shop) => {
-    if (!currentUser || currentUser.role !== 'admin') return;
-    const reason = rejectionReason.trim().slice(0, 240);
-    if (authMode === 'firebase') {
-      try {
-        await updateDoc(doc(db, 'shops', shop.id), {
-          status: 'rejected',
-          approvedByUid: currentUser.uid,
-          rejectionReason: reason,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `shops/${shop.id}`);
-      }
-    } else {
-      setShops((prev) => {
-        const next = prev.map((s) =>
-          s.id === shop.id
-            ? { ...s, status: 'rejected' as ShopStatus, approvedByUid: currentUser.uid, rejectionReason: reason, updatedAtMs: Date.now() }
-            : s,
-        );
-        saveStoredJson(PREVIEW_SHOPS_KEY, next);
-        return next;
-      });
-    }
-    setRejectingShopId(null);
-    setRejectionReason('');
-    showToast(t.shopRejectedToast);
+    showToast(nextStatus === 'active' ? 'Shop marked active.' : 'Shop marked inactive.');
   };
 
   const handleDeleteShop = async (shop: Shop) => {
@@ -1736,27 +2739,125 @@ function KaravaliFieldApp() {
 
   const handleUpdateUserRole = async (uid: string, role: UserRole) => {
     if (!currentUser || currentUser.role !== 'admin') return;
+    const member = teamUsers.find((u) => u.uid === uid);
+    if (member?.role === 'admin' && role !== 'admin') {
+      const activeAdmins = teamUsers.filter((u) => u.role === 'admin' && u.active);
+      if (activeAdmins.length <= 1 && activeAdmins.some((u) => u.uid === uid)) {
+        setTeamProvisioningNotice(t.lastAdminProtected);
+        showToast(t.lastAdminProtected);
+        return;
+      }
+    }
+    const nextActive =
+      role === 'admin' ? true : member?.role === 'pending' ? true : (member?.active ?? true);
+    const nextStatus: NonNullable<AppUser['accountStatus']> = nextActive
+      ? 'active'
+      : member?.accountStatus ?? 'suspended';
+    const requiresServerAdminClaims = role === 'admin' || member?.role === 'admin';
+
     if (authMode === 'firebase') {
+      if (requiresServerAdminClaims && !serverAdminProvisioningEnabled) {
+        const disabledMsg =
+          role === 'admin'
+            ? `Admin promotion is disabled in this environment (KARAVALI_ADMIN_PROVISIONING_MODE=disabled). Promoting ${member?.email || uid} to Admin requires setting Firebase Auth custom claims server-side via scripts/provision-live-admins.mjs or an authorised Admin provisioning backend.`
+            : `Admin revocation is disabled in this environment (KARAVALI_ADMIN_PROVISIONING_MODE=disabled). Revoking Admin custom claims and active sessions for ${member?.email || uid} requires the server-side Admin provisioning path.`;
+        setTeamProvisioningNotice(disabledMsg);
+        showToast('Admin role changes require server-side provisioning.');
+        return;
+      }
+
       try {
-        const member = teamUsers.find((u) => u.uid === uid);
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'users', uid), { role, updatedAt: serverTimestamp() });
-        if (role === 'admin') {
-          batch.set(doc(db, 'admins', uid), {
-            uid,
-            email: member?.email || '',
-            grantedAt: serverTimestamp(),
-          });
-        } else {
-          batch.delete(doc(db, 'admins', uid));
+        await provisionOrganizationUserApi({
+          targetUid: uid,
+          role,
+          active: nextActive,
+          accountStatus: nextStatus,
+        });
+        setTeamProvisioningNotice(
+          role === 'admin'
+            ? `Provisioned ${member?.displayName || uid} as Admin in organisation ${activeOrganizationId} (custom claim + admins/${uid} + users/${uid}). Ask them to click Refresh Permissions or sign in again.`
+            : `Updated ${member?.displayName || uid} to Field Salesman in organisation ${activeOrganizationId}.`,
+        );
+      } catch (apiError) {
+        const isBackendUnavailable =
+          apiError instanceof TrustedClientRequestError &&
+          (apiError.status === 503 ||
+            apiError.status === 0 ||
+            apiError.code === 'TRUSTED_POSTING_UNAVAILABLE' ||
+            apiError.code === 'ADMIN_PROVISIONING_UNAVAILABLE');
+        if (!isBackendUnavailable) {
+          const msg = apiError instanceof Error ? apiError.message : String(apiError);
+          setTeamProvisioningNotice(`Role update failed: ${msg}`);
+          showToast(msg);
+          return;
         }
-        await batch.commit();
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+        if (requiresServerAdminClaims) {
+          setServerAdminProvisioningEnabled(false);
+          const disabledMsg =
+            role === 'admin'
+              ? `Admin promotion was not performed because the server Admin provisioning API is disabled (503). Admin access requires server-side Firebase Auth custom claims — use scripts/provision-live-admins.mjs or enable the authorised Admin provisioning path.`
+              : `Admin revocation was not performed because the server Admin provisioning API is disabled (503). Revoking Admin claims and sessions requires the server-side Admin provisioning path.`;
+          setTeamProvisioningNotice(disabledMsg);
+          showToast('Admin role changes are disabled without server provisioning.');
+          return;
+        }
+        // Safe Firestore-only assignment for pending -> salesman (Salesman does not require Admin custom claims)
+        try {
+          const runSalesmanAssign = async (includeExtendedFields: boolean) => {
+            await updateDoc(
+              doc(db, 'users', uid),
+              includeExtendedFields
+                ? {
+                    role: 'salesman',
+                    active: nextActive,
+                    accountStatus: nextStatus,
+                    organizationId: activeOrganizationId,
+                    ...(nextActive
+                      ? {
+                          approvedByUid: currentUser.uid,
+                          approvedAt: serverTimestamp(),
+                          rejectionReason: '',
+                        }
+                      : {}),
+                    updatedByUid: currentUser.uid,
+                    updatedAt: serverTimestamp(),
+                  }
+                : {
+                    role: 'salesman',
+                    active: nextActive,
+                    organizationId: activeOrganizationId,
+                    updatedByUid: currentUser.uid,
+                    updatedAt: serverTimestamp(),
+                  },
+            );
+          };
+          await writeWithLegacySchemaFallback(
+            () => runSalesmanAssign(true),
+            () => runSalesmanAssign(false),
+          );
+          setTeamProvisioningNotice(
+            `Assigned ${member?.displayName || uid} as Field Salesman in organisation ${activeOrganizationId}. Ask them to click Refresh Status or sign in again.`,
+          );
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+          return;
+        }
       }
     }
     setTeamUsers((prev) => {
-      const next = prev.map((u) => (u.uid === uid ? { ...u, role } : u));
+      const next = prev.map((u) =>
+        u.uid === uid
+          ? {
+              ...u,
+              role,
+              active: nextActive,
+              accountStatus: nextStatus,
+              organizationId: activeOrganizationId,
+              approvedByUid: nextActive ? currentUser.uid : u.approvedByUid,
+              rejectionReason: nextActive ? undefined : u.rejectionReason,
+            }
+          : u,
+      );
       if (authMode === 'preview') saveStoredJson(PREVIEW_USERS_KEY, next);
       return next;
     });
@@ -1764,15 +2865,193 @@ function KaravaliFieldApp() {
 
   const handleToggleUserActive = async (uid: string, active: boolean) => {
     if (!currentUser || currentUser.role !== 'admin') return;
+    const member = teamUsers.find((u) => u.uid === uid);
+    if (member?.role === 'admin' && !active) {
+      const activeAdmins = teamUsers.filter((u) => u.role === 'admin' && u.active);
+      if (activeAdmins.length <= 1 && activeAdmins.some((u) => u.uid === uid)) {
+        setTeamProvisioningNotice(t.lastAdminProtected);
+        showToast(t.lastAdminProtected);
+        return;
+      }
+    }
+    const nextRole: UserRole = member?.role === 'admin' ? 'admin' : 'salesman';
+    const nextStatus: NonNullable<AppUser['accountStatus']> = active ? 'active' : 'suspended';
+    const requiresServerAdminClaims = member?.role === 'admin';
+
     if (authMode === 'firebase') {
+      if (requiresServerAdminClaims && !serverAdminProvisioningEnabled) {
+        setTeamProvisioningNotice(
+          `Admin suspension / reactivation is disabled in this environment (KARAVALI_ADMIN_PROVISIONING_MODE=disabled) because revoking or restoring Admin claims and refresh tokens requires server-side provisioning.`,
+        );
+        showToast('Admin status changes require server-side provisioning.');
+        return;
+      }
       try {
-        await updateDoc(doc(db, 'users', uid), { active, updatedAt: serverTimestamp() });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+        await provisionOrganizationUserApi({
+          targetUid: uid,
+          role: nextRole,
+          active,
+          accountStatus: nextStatus,
+        });
+        setTeamProvisioningNotice(
+          active
+            ? `Approved / activated ${member?.displayName || uid} as ${nextRole === 'admin' ? 'Admin' : 'Field Salesman'} in organisation ${activeOrganizationId}.`
+            : `Suspended ${member?.displayName || uid} and revoked active sessions.`,
+        );
+      } catch (apiError) {
+        const isBackendUnavailable =
+          apiError instanceof TrustedClientRequestError &&
+          (apiError.status === 503 ||
+            apiError.status === 0 ||
+            apiError.code === 'TRUSTED_POSTING_UNAVAILABLE' ||
+            apiError.code === 'ADMIN_PROVISIONING_UNAVAILABLE');
+        if (!isBackendUnavailable) {
+          const msg = apiError instanceof Error ? apiError.message : String(apiError);
+          setTeamProvisioningNotice(`User status update failed: ${msg}`);
+          showToast(msg);
+          return;
+        }
+        if (requiresServerAdminClaims) {
+          setServerAdminProvisioningEnabled(false);
+          setTeamProvisioningNotice(
+            `Admin status change was not performed because the server Admin provisioning API is disabled (503).`,
+          );
+          showToast('Admin status changes require server-side provisioning.');
+          return;
+        }
+        try {
+          const runActiveBatch = async (includeExtendedFields: boolean) => {
+            const batch = writeBatch(db);
+            batch.update(
+              doc(db, 'users', uid),
+              includeExtendedFields
+                ? {
+                    role: active ? nextRole : member?.role ?? 'salesman',
+                    active,
+                    accountStatus: nextStatus,
+                    organizationId: activeOrganizationId,
+                    ...(active
+                      ? {
+                          approvedByUid: currentUser.uid,
+                          approvedAt: serverTimestamp(),
+                          rejectionReason: '',
+                        }
+                      : {}),
+                    updatedByUid: currentUser.uid,
+                    updatedAt: serverTimestamp(),
+                  }
+                : {
+                    role: active ? nextRole : member?.role === 'pending' ? 'salesman' : (member?.role ?? 'salesman'),
+                    active,
+                    organizationId: activeOrganizationId,
+                    updatedByUid: currentUser.uid,
+                    updatedAt: serverTimestamp(),
+                  },
+            );
+            await batch.commit();
+          };
+          await writeWithLegacySchemaFallback(
+            () => runActiveBatch(true),
+            () => runActiveBatch(false),
+          );
+          setTeamProvisioningNotice(
+            active
+              ? `Approved ${member?.displayName || uid} as Field Salesman in organisation ${activeOrganizationId}.`
+              : `Suspended ${member?.displayName || uid} in organisation ${activeOrganizationId}.`,
+          );
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+          return;
+        }
       }
     }
     setTeamUsers((prev) => {
-      const next = prev.map((u) => (u.uid === uid ? { ...u, active } : u));
+      const next = prev.map((u) =>
+        u.uid === uid
+          ? {
+              ...u,
+              role: active ? nextRole : u.role,
+              active,
+              accountStatus: nextStatus,
+              approvedByUid: active ? currentUser.uid : u.approvedByUid,
+              rejectionReason: active ? undefined : u.rejectionReason,
+            }
+          : u,
+      );
+      if (authMode === 'preview') saveStoredJson(PREVIEW_USERS_KEY, next);
+      return next;
+    });
+  };
+
+  const handleRejectUser = async (uid: string, reason: string) => {
+    if (!currentUser || currentUser.role !== 'admin') return;
+    const member = teamUsers.find((u) => u.uid === uid);
+    if (member?.role === 'admin') return;
+    const cleanReason = reason.trim().slice(0, 240);
+    if (authMode === 'firebase') {
+      try {
+        await provisionOrganizationUserApi({
+          targetUid: uid,
+          role: 'salesman',
+          active: false,
+          accountStatus: 'rejected',
+          rejectionReason: cleanReason,
+        });
+        setTeamProvisioningNotice(
+          `Rejected access request for ${member?.displayName || uid} in organisation ${activeOrganizationId}.`,
+        );
+      } catch (apiError) {
+        const isBackendUnavailable =
+          apiError instanceof TrustedClientRequestError &&
+          (apiError.status === 503 ||
+            apiError.status === 0 ||
+            apiError.code === 'TRUSTED_POSTING_UNAVAILABLE' ||
+            apiError.code === 'ADMIN_PROVISIONING_UNAVAILABLE');
+        if (!isBackendUnavailable) {
+          const msg = apiError instanceof Error ? apiError.message : String(apiError);
+          setTeamProvisioningNotice(`Access rejection failed: ${msg}`);
+          showToast(msg);
+          return;
+        }
+        try {
+          await writeWithLegacySchemaFallback(
+            () =>
+              updateDoc(doc(db, 'users', uid), {
+                active: false,
+                accountStatus: 'rejected',
+                rejectedByUid: currentUser.uid,
+                rejectedAt: serverTimestamp(),
+                rejectionReason: cleanReason,
+                updatedByUid: currentUser.uid,
+                updatedAt: serverTimestamp(),
+              }),
+            () =>
+              updateDoc(doc(db, 'users', uid), {
+                active: false,
+                updatedByUid: currentUser.uid,
+                updatedAt: serverTimestamp(),
+              }),
+          );
+          setTeamProvisioningNotice(
+            `Rejected access request for ${member?.displayName || uid} in organisation ${activeOrganizationId}.`,
+          );
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+          return;
+        }
+      }
+    }
+    setTeamUsers((prev) => {
+      const next = prev.map((u) =>
+        u.uid === uid
+          ? {
+              ...u,
+              active: false,
+              accountStatus: 'rejected' as const,
+              rejectionReason: cleanReason || undefined,
+            }
+          : u,
+      );
       if (authMode === 'preview') saveStoredJson(PREVIEW_USERS_KEY, next);
       return next;
     });
@@ -1784,9 +3063,11 @@ function KaravaliFieldApp() {
     const routeId = draft.id || generateClientId('route');
     const prevRoute = isEditing ? routes.find((r) => r.id === routeId) || null : null;
     const now = Date.now();
+    const routeOrgId = prevRoute?.organizationId || activeOrganizationId;
 
     const nextRoute: RoutePlan = {
       id: routeId,
+      organizationId: routeOrgId,
       name: draft.name,
       salesmanUid: draft.salesmanUid,
       salesmanName: draft.salesmanName,
@@ -1825,6 +3106,7 @@ function KaravaliFieldApp() {
         } else {
           batch.set(routeRef, {
             id: routeId,
+            organizationId: routeOrgId,
             name: nextRoute.name,
             salesmanUid: nextRoute.salesmanUid,
             salesmanName: nextRoute.salesmanName,
@@ -1980,6 +3262,7 @@ function KaravaliFieldApp() {
             const batch = writeBatch(db);
           batch.set(doc(db, 'visits', visitId), {
             id: visitId,
+            organizationId: activeOrganizationId,
             routeId: route.id,
             routeName: route.name,
             routeDate,
@@ -2013,6 +3296,7 @@ function KaravaliFieldApp() {
             updatedAt: serverTimestamp(),
           });
           batch.set(doc(db, 'activeVisits', currentUser.uid), {
+            organizationId: activeOrganizationId,
             salesmanUid: currentUser.uid,
             visitId,
             routeId: route.id,
@@ -2149,6 +3433,7 @@ function KaravaliFieldApp() {
         try {
           await setDoc(doc(db, 'visits', visitId), {
             id: visitId,
+            organizationId: activeOrganizationId,
             routeId: route.id,
             routeName: route.name,
             routeDate,
@@ -2253,7 +3538,7 @@ function KaravaliFieldApp() {
 
   const salesmanRoutes = useMemo(() => {
     if (!currentUser) return [];
-    return routes.filter((r) => r.salesmanUid === currentUser.uid);
+    return routes.filter((r) => isSalesmanAssignedToRoute(r, currentUser.uid));
   }, [routes, currentUser]);
 
   const salesmanVisits = useMemo(() => {
@@ -2331,6 +3616,7 @@ function KaravaliFieldApp() {
         } else {
           batch.set(saleRef, {
             id: saleId,
+            organizationId: activeOrganizationId,
             visitId: visit.id,
             routeId: visit.routeId,
             routeName: visit.routeName,
@@ -2357,13 +3643,14 @@ function KaravaliFieldApp() {
           const logId = generateClientId('salelog');
           batch.set(doc(db, 'saleChangeLogs', logId), {
             id: logId,
+            organizationId: activeOrganizationId,
             saleId,
             visitId: visit.id,
             shopId: visit.shopId,
             shopName: visit.shopName,
             changedByUid: currentUser.uid,
             changedByName: currentUser.displayName,
-            changedByRole: currentUser.role,
+            changedByRole: currentUser.role === 'admin' ? 'admin' : 'salesman',
             changes,
             changedAt: serverTimestamp(),
           });
@@ -2414,7 +3701,7 @@ function KaravaliFieldApp() {
           shopName: visit.shopName,
           changedByUid: currentUser.uid,
           changedByName: currentUser.displayName,
-          changedByRole: currentUser.role,
+          changedByRole: currentUser.role === 'admin' ? 'admin' : 'salesman',
           changes,
           changedAtMs: now,
         };
@@ -2463,7 +3750,12 @@ function KaravaliFieldApp() {
     });
     try {
       const snap = await getDocs(
-        query(collection(db, 'shopChangeLogs'), where('shopId', '==', shop.id), limit(100)),
+        query(
+          collection(db, 'shopChangeLogs'),
+          where('organizationId', '==', activeOrganizationId),
+          where('shopId', '==', shop.id),
+          limit(100),
+        ),
       );
       const items: ChangeLogItem[] = snap.docs
         .map((d) => {
@@ -2521,7 +3813,12 @@ function KaravaliFieldApp() {
     });
     try {
       const snap = await getDocs(
-        query(collection(db, 'saleChangeLogs'), where('saleId', '==', sale.id), limit(100)),
+        query(
+          collection(db, 'saleChangeLogs'),
+          where('organizationId', '==', activeOrganizationId),
+          where('saleId', '==', sale.id),
+          limit(100),
+        ),
       );
       const items: ChangeLogItem[] = snap.docs
         .map((d) => {
@@ -2549,15 +3846,13 @@ function KaravaliFieldApp() {
   };
 
   const counts = useMemo(() => {
-    let approved = 0;
-    let pending = 0;
-    let rejected = 0;
+    let active = 0;
+    let inactive = 0;
     for (const s of visibleBaseShops) {
-      if (s.status === 'approved') approved++;
-      else if (s.status === 'pending_approval') pending++;
-      else rejected++;
+      if (isShopActiveForDisplay(s)) active++;
+      else inactive++;
     }
-    return { all: visibleBaseShops.length, approved, pending, rejected };
+    return { all: visibleBaseShops.length, active, inactive };
   }, [visibleBaseShops]);
 
   const shopCountsByUid = useMemo(() => {
@@ -2571,7 +3866,8 @@ function KaravaliFieldApp() {
   const filteredShops = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return visibleBaseShops.filter((s) => {
-      if (statusFilter !== 'all' && s.status !== statusFilter) return false;
+      if (statusFilter === 'active' && !isShopActiveForDisplay(s)) return false;
+      if (statusFilter === 'inactive' && isShopActiveForDisplay(s)) return false;
       if (!q) return true;
       return (
         s.shopName.toLowerCase().includes(q) ||
@@ -2585,19 +3881,52 @@ function KaravaliFieldApp() {
     });
   }, [visibleBaseShops, statusFilter, searchQuery]);
 
-  if (!authReady && !authMode) {
+  const handleExportFilteredShopsCsv = useCallback(() => {
+    if (filteredShops.length === 0) return;
+    const { rowCount } = downloadShopDirectoryCsv(filteredShops, {
+      statusFilter,
+      searchQuery,
+      routes,
+    });
+    showToast(t.shopsExportedToast.replace('{count}', String(rowCount)));
+  }, [filteredShops, statusFilter, searchQuery, routes, showToast, t.shopsExportedToast]);
+
+  const authAccountState = resolveAuthAccountState({
+    authReady,
+    authMode,
+    signingIn,
+    hasFirebaseUser: Boolean(authenticatedFirebaseUser),
+    profileLoading,
+    profileError: profileLoadError,
+    currentUser,
+    provisioningDiagnosis,
+  });
+
+  if (authAccountState === 'initializing' || authAccountState === 'loading_profile') {
     return (
-      <div className="min-h-dvh bg-canvas flex flex-col items-center justify-center gap-3 p-6">
+      <div
+        className="min-h-dvh bg-canvas flex flex-col items-center justify-center gap-3 p-6"
+        data-testid={`auth-state-${authAccountState}`}
+      >
         <div className="flex items-center gap-2.5 font-display font-extrabold text-xl tracking-tight text-brand-dark">
           <KaravaliFieldMark className="h-9 w-9 shrink-0" />
           <span>{t.appName}</span>
         </div>
-        <div className="text-sm font-medium text-ink-muted">Loading...</div>
+        <div className="text-sm font-medium text-ink-muted">
+          {authAccountState === 'loading_profile'
+            ? 'Loading your Karavali Field account profile...'
+            : 'Loading...'}
+        </div>
+        {authenticatedFirebaseUser?.email && (
+          <div className="text-xs text-ink-muted">
+            Signed in as <span className="font-semibold text-ink">{authenticatedFirebaseUser.email}</span>
+          </div>
+        )}
       </div>
     );
   }
 
-  if (!authMode || !currentUser) {
+  if (authAccountState === 'signed_out' || authAccountState === 'authenticating') {
     return (
       <LoginView
         t={t}
@@ -2611,22 +3940,232 @@ function KaravaliFieldApp() {
     );
   }
 
-  if (authMode === 'firebase' && !currentUser.active && currentUser.role !== 'admin') {
+  // Authenticated Google user whose Firestore profile could not yet be registered/loaded.
+  // NEVER bounce them back to LoginView — keep them signed in with explicit Retry & Sign Out.
+  if (
+    authAccountState === 'recoverable_error' ||
+    authAccountState === 'profile_missing' ||
+    !currentUser ||
+    !authMode
+  ) {
+    const signedInEmail = authenticatedFirebaseUser?.email || auth.currentUser?.email || '';
+    const signedInUid = authenticatedFirebaseUser?.uid || auth.currentUser?.uid || '';
     return (
-      <div className="min-h-dvh bg-canvas flex flex-col items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-2xl bg-surface border border-line p-6 sm:p-8 space-y-6 text-center">
+      <div
+        className="min-h-dvh bg-canvas flex flex-col items-center justify-center p-6"
+        data-testid={`auth-state-${authAccountState}`}
+      >
+        <div className="w-full max-w-lg rounded-2xl bg-surface border border-line p-6 sm:p-8 space-y-5">
           <div className="flex items-center justify-center gap-2 font-display font-extrabold text-xl tracking-tight text-brand-dark">
             <KaravaliFieldMark className="h-8 w-8 shrink-0" />
             <span>{t.appName}</span>
           </div>
 
           <div className="mx-auto h-14 w-14 rounded-2xl bg-warn-soft text-warn flex items-center justify-center">
+            <AlertTriangle className="h-7 w-7" />
+          </div>
+
+          <div className="space-y-1.5 text-center">
+            <h1 className="text-xl font-bold text-ink">
+              {authAccountState === 'profile_missing'
+                ? 'Account Profile Registration Needed'
+                : 'Could Not Load Your Account Profile'}
+            </h1>
+            <p className="text-sm text-ink-muted leading-relaxed">
+              Your Google sign-in succeeded, but Karavali Field could not finish loading or registering your organisation profile. Your session is still active — retry below without signing out.
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-canvas border border-line px-4 py-3 text-xs space-y-1">
+            <div className="flex justify-between gap-2">
+              <span className="text-ink-muted">Signed in as</span>
+              <span className="font-semibold text-ink truncate">{signedInEmail || 'Verified Google Account'}</span>
+            </div>
+            {signedInUid && (
+              <div className="flex justify-between gap-2">
+                <span className="text-ink-muted">UID</span>
+                <span className="font-mono text-ink truncate">{signedInUid}</span>
+              </div>
+            )}
+            <div className="flex justify-between gap-2">
+              <span className="text-ink-muted">Firebase Project</span>
+              <span className="font-mono text-ink">{firebaseConfig.projectId}</span>
+            </div>
+            {profileLoadError && (
+              <div className="flex justify-between gap-2">
+                <span className="text-ink-muted">Status Code</span>
+                <span className="font-mono text-danger">{profileLoadError.code}</span>
+              </div>
+            )}
+          </div>
+
+          {profileLoadError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-danger/30 bg-danger-soft/50 p-3 text-xs space-y-1"
+            >
+              <div className="font-bold text-danger">{profileLoadError.message}</div>
+              <div className="text-ink-muted">{profileLoadError.recoveryHint}</div>
+            </div>
+          )}
+
+          <div className="space-y-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => void handleForceRefreshPermissions()}
+              disabled={checkingApproval}
+              className="h-12 w-full rounded-xl bg-brand text-white text-sm font-semibold hover:bg-brand-hover transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-4 w-4 ${checkingApproval ? 'animate-spin' : ''}`} />
+              <span>Retry Profile Registration</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="h-12 w-full rounded-xl border border-line bg-surface text-ink text-sm font-semibold hover:bg-surface-muted transition-colors inline-flex items-center justify-center gap-2"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>{t.signOut}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (
+    authAccountState === 'access_denied' &&
+    authMode === 'firebase' &&
+    provisioningDiagnosis
+  ) {
+    return (
+      <div className="min-h-dvh bg-canvas flex flex-col items-center justify-center p-6">
+        <div className="w-full max-w-lg rounded-2xl bg-surface border border-line p-6 sm:p-8 space-y-5">
+          <div className="flex items-center justify-center gap-2 font-display font-extrabold text-xl tracking-tight text-brand-dark">
+            <KaravaliFieldMark className="h-8 w-8 shrink-0" />
+            <span>{t.appName}</span>
+          </div>
+
+          <div className="mx-auto h-14 w-14 rounded-2xl bg-danger-soft text-danger flex items-center justify-center">
+            <ShieldAlert className="h-7 w-7" />
+          </div>
+
+          <div className="space-y-1.5 text-center">
+            <h1 className="text-xl font-bold text-ink">Account Provisioning Incomplete</h1>
+            <p className="text-sm text-ink-muted leading-relaxed">
+              Your account cannot load organisation data yet because required Firebase Auth or organisation membership checks failed.
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-canvas border border-line px-4 py-3 text-xs space-y-1">
+            <div className="flex justify-between gap-2">
+              <span className="text-ink-muted">Signed in as</span>
+              <span className="font-semibold text-ink truncate">{currentUser.email}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-ink-muted">UID</span>
+              <span className="font-mono text-ink truncate">{currentUser.uid}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-ink-muted">Firebase Project</span>
+              <span className="font-mono text-ink">{firebaseConfig.projectId}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-ink-muted">Custom Role Claim</span>
+              <span className="font-mono text-ink">{provisioningDiagnosis.tokenClaimRole ?? 'none'}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-ink-muted">Organisation</span>
+              <span className="font-mono text-ink">{provisioningDiagnosis.organizationId ?? 'mismatch / missing'}</span>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {provisioningDiagnosis.issues.map((issue) => (
+              <div
+                key={issue.code}
+                className="rounded-xl border border-danger/30 bg-danger-soft/50 p-3 text-xs space-y-1"
+              >
+                <div className="font-bold text-danger">{issue.title}</div>
+                <div className="text-ink">{issue.detail}</div>
+                <div className="text-ink-muted">Next step: {issue.action}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => void handleForceRefreshPermissions()}
+              disabled={checkingApproval}
+              className="h-12 w-full rounded-xl bg-brand text-white text-sm font-semibold hover:bg-brand-hover transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-4 w-4 ${checkingApproval ? 'animate-spin' : ''}`} />
+              <span>Refresh Permissions</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="h-12 w-full rounded-xl border border-line bg-surface text-ink text-sm font-semibold hover:bg-surface-muted transition-colors inline-flex items-center justify-center gap-2"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>{t.signOut}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (
+    authMode === 'firebase' &&
+    (authAccountState === 'pending_approval' ||
+      authAccountState === 'suspended' ||
+      authAccountState === 'rejected')
+  ) {
+    const isRejected = authAccountState === 'rejected';
+    const isSuspended = authAccountState === 'suspended';
+    return (
+      <div
+        className="min-h-dvh bg-canvas flex flex-col items-center justify-center p-6"
+        data-testid={`auth-state-${authAccountState}`}
+      >
+        <div className="w-full max-w-md rounded-2xl bg-surface border border-line p-6 sm:p-8 space-y-6 text-center">
+          <div className="flex items-center justify-center gap-2 font-display font-extrabold text-xl tracking-tight text-brand-dark">
+            <KaravaliFieldMark className="h-8 w-8 shrink-0" />
+            <span>{t.appName}</span>
+          </div>
+
+          <div
+            className={`mx-auto h-14 w-14 rounded-2xl flex items-center justify-center ${
+              isRejected || isSuspended ? 'bg-danger-soft text-danger' : 'bg-warn-soft text-warn'
+            }`}
+          >
             <Clock className="h-7 w-7" />
           </div>
 
           <div className="space-y-2">
-            <h1 className="text-xl font-bold text-ink">{t.waitingApprovalTitle}</h1>
-            <p className="text-sm text-ink-muted leading-relaxed">{t.waitingApprovalDesc}</p>
+            <h1 className="text-xl font-bold text-ink">
+              {isRejected
+                ? t.accountRejectedTitle
+                : isSuspended
+                  ? t.accountSuspendedTitle
+                  : t.waitingApprovalTitle}
+            </h1>
+            <p className="text-sm text-ink-muted leading-relaxed">
+              {isRejected
+                ? t.accountRejectedDesc
+                : isSuspended
+                  ? t.accountSuspendedDesc
+                  : t.waitingApprovalDesc}
+            </p>
+            {isRejected && currentUser.rejectionReason && (
+              <p className="text-xs font-medium text-danger bg-danger-soft rounded-lg px-3 py-2">
+                {currentUser.rejectionReason}
+              </p>
+            )}
           </div>
 
           <div className="rounded-xl bg-canvas border border-line px-4 py-3 text-xs text-ink-muted">
@@ -2687,6 +4226,7 @@ function KaravaliFieldApp() {
   }
 
   const isAdmin = currentUser.role === 'admin';
+  const operationalRole: UserRole = isAdmin ? 'admin' : 'salesman';
 
   return (
     <div className="min-h-dvh flex flex-col bg-canvas">
@@ -2854,6 +4394,55 @@ function KaravaliFieldApp() {
         }}
       />
 
+      {/* Explicit Preview vs Firebase Banner / Firestore Diagnostic Error Banner */}
+      {authMode === 'preview' && (
+        <div
+          role="status"
+          className="px-4 py-1.5 bg-warn-soft border-b border-warn/30 text-xs text-warn font-medium flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>
+            Preview Mode (Local Browser Storage) — data stays on this device only and is NOT synced to Firebase project{' '}
+            <strong className="font-mono">{firebaseConfig.projectId}</strong>.
+          </span>
+        </div>
+      )}
+
+      {authMode === 'firebase' && firestoreBannerError && (
+        <div
+          role="alert"
+          className="px-4 py-2.5 bg-danger-soft border-b border-danger/30 text-xs text-danger flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-bold">
+                Firestore read error ({firestoreBannerError.code}): {firestoreBannerError.message}
+              </div>
+              <div className="text-ink">{firestoreBannerError.recoveryHint}</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleForceRefreshPermissions()}
+              className="min-h-[34px] px-3 rounded-lg bg-brand text-white text-xs font-semibold hover:bg-brand-hover"
+            >
+              Refresh Permissions
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setFirestoreBannerError(null);
+                setSubscriptionRetryNonce((n) => n + 1);
+              }}
+              className="min-h-[34px] px-3 rounded-lg border border-line bg-surface text-ink text-xs font-semibold hover:bg-surface-muted"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
       <main className="flex-1 min-w-0 flex flex-col pb-[60px] md:pb-0">
         {activeTab === 'shops' && (
@@ -2909,31 +4498,50 @@ function KaravaliFieldApp() {
                   </div>
                 </div>
 
-                <div className="relative">
-                  <Search className="h-4 w-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={t.searchPlaceholder}
-                    aria-label={t.searchPlaceholder}
-                    className="h-11 w-full rounded-xl border border-line bg-canvas pl-10 pr-3.5 text-sm text-ink placeholder:text-ink-muted/70 focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand"
-                  />
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="h-4 w-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={t.searchPlaceholder}
+                      aria-label={t.searchPlaceholder}
+                      className="h-11 w-full rounded-xl border border-line bg-canvas pl-10 pr-3.5 text-sm text-ink placeholder:text-ink-muted/70 focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleExportFilteredShopsCsv}
+                    disabled={filteredShops.length === 0}
+                    aria-label={`${t.exportShopsCsv} (${filteredShops.length})`}
+                    title={`${t.exportShopsCsv} (${filteredShops.length})`}
+                    className="h-11 shrink-0 px-3 rounded-xl border border-line bg-surface hover:bg-surface-muted disabled:opacity-45 disabled:cursor-not-allowed text-ink text-xs font-semibold inline-flex items-center gap-1.5 transition-colors focus:outline-none focus:ring-2 focus:ring-brand/30"
+                  >
+                    <Download className="h-4 w-4 text-brand shrink-0" />
+                    <span>{t.exportShopsCsv}</span>
+                    <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+                      ({filteredShops.length})
+                    </span>
+                  </button>
                 </div>
 
-                {/* Interactive status filter tabs */}
+                {/* Interactive shop visibility tabs (no approval workflow) */}
                 <div
-                  className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-surface-muted"
+                  className={`grid ${isAdmin ? 'grid-cols-3' : 'grid-cols-2'} gap-1 p-1 rounded-xl bg-surface-muted`}
                   role="tablist"
-                  aria-label="Shop status filters"
+                  aria-label="Shop visibility filters"
                 >
-                  {(
-                    [
-                      { key: 'all', label: t.all, count: counts.all },
-                      { key: 'pending_approval', label: t.pendingApproval, count: counts.pending },
-                      { key: 'approved', label: t.approved, count: counts.approved },
-                      { key: 'rejected', label: t.rejected, count: counts.rejected },
-                    ] as { key: StatusFilter; label: string; count: number }[]
+                  {(isAdmin
+                    ? [
+                        { key: 'all' as StatusFilter, label: t.all, count: counts.all },
+                        { key: 'active' as StatusFilter, label: t.active, count: counts.active },
+                        { key: 'inactive' as StatusFilter, label: 'Inactive', count: counts.inactive },
+                      ]
+                    : [
+                        { key: 'all' as StatusFilter, label: t.all, count: counts.all },
+                        { key: 'active' as StatusFilter, label: t.active, count: counts.active },
+                      ]
                   ).map((item) => (
                     <button
                       key={item.key}
@@ -2956,6 +4564,39 @@ function KaravaliFieldApp() {
               <div className="flex-1 overflow-y-auto divide-y divide-line">
                 {loadingShops ? (
                   <div className="p-8 text-center text-sm text-ink-muted">Loading...</div>
+                ) : authMode === 'firebase' &&
+                  collectionDiagnosticsMap.shops &&
+                  collectionDiagnosticsMap.shops.errorCode ? (
+                  <div className="p-6 text-center space-y-3" role="alert">
+                    <AlertTriangle className="h-8 w-8 text-danger mx-auto" />
+                    <div className="text-base font-bold text-danger">
+                      Could not load shops ({collectionDiagnosticsMap.shops.errorCode})
+                    </div>
+                    <p className="text-xs text-ink leading-relaxed max-w-sm mx-auto">
+                      {collectionDiagnosticsMap.shops.errorMessage}
+                    </p>
+                    {collectionDiagnosticsMap.shops.recoveryHint && (
+                      <p className="text-xs text-ink-muted leading-relaxed max-w-sm mx-auto">
+                        {collectionDiagnosticsMap.shops.recoveryHint}
+                      </p>
+                    )}
+                    <div className="flex items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleForceRefreshPermissions()}
+                        className="min-h-[38px] px-3.5 rounded-lg bg-brand text-white text-xs font-semibold hover:bg-brand-hover"
+                      >
+                        Refresh Permissions
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSubscriptionRetryNonce((n) => n + 1)}
+                        className="min-h-[38px] px-3.5 rounded-lg border border-line bg-surface text-ink text-xs font-semibold hover:bg-surface-muted"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  </div>
                 ) : filteredShops.length === 0 ? (
                   <div className="p-10 text-center space-y-2">
                     <Store className="h-8 w-8 text-ink-muted/50 mx-auto" />
@@ -2974,6 +4615,7 @@ function KaravaliFieldApp() {
                         ? shop.photoUrl
                         : '';
                     const canEdit = isAdmin || shop.createdByUid === currentUser.uid;
+                    const shopActive = isShopActiveForDisplay(shop);
 
                     return (
                       <article
@@ -3020,18 +4662,10 @@ function KaravaliFieldApp() {
                             <div className="text-xs flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pt-0.5">
                               <span
                                 className={`font-semibold ${
-                                  shop.status === 'approved'
-                                    ? 'text-ok'
-                                    : shop.status === 'pending_approval'
-                                      ? 'text-warn'
-                                      : 'text-danger'
+                                  shopActive ? 'text-ok' : 'text-ink-muted'
                                 }`}
                               >
-                                {shop.status === 'approved'
-                                  ? t.approved
-                                  : shop.status === 'pending_approval'
-                                    ? t.pendingApproval
-                                    : t.rejected}
+                                {shopActive ? t.active : 'Inactive'}
                               </span>
                               <span className="text-ink-muted" aria-hidden="true">·</span>
                               <span className="text-ink-muted font-mono tabular-nums">
@@ -3062,27 +4696,20 @@ function KaravaliFieldApp() {
                                 {shop.remarks}
                               </p>
                             )}
-
-                            {shop.status === 'rejected' && shop.rejectionReason && (
-                              <p className="text-xs text-danger pt-0.5">
-                                {shop.rejectionReason}
-                              </p>
-                            )}
                           </div>
                         </div>
 
                         {/* Functional action row */}
                         <div className="mt-3 space-y-2">
-                          <div className="flex items-center gap-2">
-                            <a
-                              href={buildNavigationLink(shop.lat, shop.lng, shop.shopName, navPlatform)}
-                              target={navPlatform === 'desktop' ? '_blank' : undefined}
-                              rel={navPlatform === 'desktop' ? 'noreferrer' : undefined}
-                              className="min-h-[38px] px-3 rounded-lg border border-line bg-surface text-xs font-semibold text-ink hover:bg-surface-muted inline-flex items-center gap-1.5 whitespace-nowrap"
-                            >
-                              <Navigation className="h-3.5 w-3.5 text-brand shrink-0" />
-                              <span>{t.navigate}</span>
-                            </a>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <GoogleMapsNavButton
+                              coordinates={{ lat: shop.lat, lng: shop.lng }}
+                              shopName={shop.shopName}
+                              label={t.navigateGoogleMaps}
+                              unavailableMessage={t.locationUnavailableGps}
+                              compact
+                              showUnavailableHint
+                            />
 
                             <button
                               type="button"
@@ -3131,6 +4758,18 @@ function KaravaliFieldApp() {
                             {isAdmin && (
                               <button
                                 type="button"
+                                onClick={() => void handleToggleShopActive(shop)}
+                                aria-label={`${shopActive ? 'Deactivate' : 'Activate'} ${shop.shopName}`}
+                                title={shopActive ? 'Mark Inactive' : 'Mark Active'}
+                                className="min-h-[38px] min-w-[38px] rounded-lg border border-line bg-surface text-ink-muted hover:text-brand hover:bg-brand-soft inline-flex items-center justify-center shrink-0"
+                              >
+                                <Power className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+
+                            {isAdmin && (
+                              <button
+                                type="button"
                                 onClick={() => void openShopHistory(shop)}
                                 aria-label={`${t.shopHistoryTitle} ${shop.shopName}`}
                                 title={t.shopHistoryTitle}
@@ -3140,7 +4779,7 @@ function KaravaliFieldApp() {
                               </button>
                             )}
 
-                            {(isAdmin || (shop.createdByUid === currentUser.uid && shop.status === 'pending_approval')) && (
+                            {isAdmin && (
                               <button
                                 type="button"
                                 onClick={() => handleDeleteShop(shop)}
@@ -3151,60 +4790,7 @@ function KaravaliFieldApp() {
                               </button>
                             )}
                           </div>
-
-                          {isAdmin && shop.status === 'pending_approval' && (
-                            <div className="grid grid-cols-2 gap-2">
-                              <button
-                                type="button"
-                                onClick={() => handleApproveShop(shop)}
-                                className="min-h-[40px] px-3 rounded-lg bg-ok text-white text-xs font-semibold hover:opacity-90 inline-flex items-center justify-center gap-1.5"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                                <span>{t.approve}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRejectingShopId(shop.id);
-                                  setRejectionReason('');
-                                }}
-                                className="min-h-[40px] px-3 rounded-lg border border-danger/40 bg-surface text-danger text-xs font-semibold hover:bg-danger-soft inline-flex items-center justify-center gap-1.5"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                                <span>{t.reject}</span>
-                              </button>
-                            </div>
-                          )}
                         </div>
-
-                        {rejectingShopId === shop.id && (
-                          <div className="mt-3 p-3 rounded-xl bg-surface-muted space-y-2">
-                            <input
-                              type="text"
-                              value={rejectionReason}
-                              onChange={(e) => setRejectionReason(e.target.value)}
-                              placeholder={t.rejectionReasonPlaceholder}
-                              maxLength={240}
-                              className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-xs text-ink"
-                            />
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => handleRejectShop(shop)}
-                                className="min-h-[36px] px-3 rounded-lg bg-danger text-white text-xs font-semibold"
-                              >
-                                {t.confirmReject}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setRejectingShopId(null)}
-                                className="min-h-[36px] px-3 rounded-lg border border-line bg-surface text-xs font-semibold text-ink"
-                              >
-                                {t.cancel}
-                              </button>
-                            </div>
-                          </div>
-                        )}
                       </article>
                     );
                   })
@@ -3306,7 +4892,7 @@ function KaravaliFieldApp() {
         {activeTab === 'sheet' && (
           <SheetView
             t={t}
-            role={currentUser.role}
+            role={operationalRole}
             currentUid={currentUser.uid}
             visits={
               authMode === 'firebase'
@@ -3371,10 +4957,16 @@ function KaravaliFieldApp() {
           <TeamView
             t={t}
             currentUser={currentUser}
+            organizationId={activeOrganizationId}
             users={teamUsers}
+            routes={routes}
             shopCountsByUid={shopCountsByUid}
+            provisioningNotice={teamProvisioningNotice}
+            adminProvisioningEnabled={authMode === 'preview' ? true : serverAdminProvisioningEnabled}
             onUpdateRole={handleUpdateUserRole}
             onToggleActive={handleToggleUserActive}
+            onRejectUser={handleRejectUser}
+            onOpenRoutes={() => setActiveTab('routes')}
           />
         )}
 
@@ -3386,6 +4978,11 @@ function KaravaliFieldApp() {
             lang={lang}
             isOnline={isOnline}
             offlineQueueCount={unsyncedCount}
+            organizationId={activeOrganizationId}
+            provisioning={provisioningDiagnosis}
+            collectionDiagnostics={collectionDiagnosticsList}
+            onForceRefreshPermissions={handleForceRefreshPermissions}
+            onRunServerReadCheck={handleRunServerReadCheck}
             onChangeLang={handleChangeLang}
             onSwitchPreviewRole={handleSwitchPreviewRole}
             onSyncOfflineQueue={() => {
@@ -3511,7 +5108,7 @@ function KaravaliFieldApp() {
       {formOpen && (
         <ShopFormModal
           t={t}
-          role={currentUser.role}
+          role={operationalRole}
           existingShops={visibleBaseShops}
           permittedRoutes={isAdmin ? routes : salesmanRoutes}
           editingShop={editingShop}
@@ -3534,7 +5131,7 @@ function KaravaliFieldApp() {
       {saleModalState && (
         <SaleEntryModal
           t={t}
-          role={currentUser.role}
+          role={operationalRole}
           visit={saleModalState.visit}
           existingSale={saleModalState.existingSale}
           onClose={() => setSaleModalState(null)}

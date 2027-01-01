@@ -31,6 +31,7 @@ import {
 } from '../utils/billing.ts';
 import { makeSupplierInvoiceKey } from '../utils/inventory.ts';
 import {
+  computePayloadHash,
   postCashTransferTx,
   postCreditNoteTx,
   postDebitNoteTx,
@@ -42,6 +43,7 @@ import {
   postStockAdjustmentTx,
   postStockTransferTx,
   reverseJournalTx,
+  sanitizeIdempotencyDocId,
   TransactionDomainError,
   type TxPostingResult,
   type TxRunner,
@@ -55,6 +57,7 @@ import {
   validateSalesmanDiscountLimit,
 } from '../utils/distributorOps.ts';
 import { getIndiaDateString } from '../utils/routes.ts';
+import { recordBelongsToOrganization } from '../utils/organization.ts';
 import type { KaravaliActor } from './authMiddleware.ts';
 import type { ServerDataReader } from './firebaseAdmin.ts';
 
@@ -147,6 +150,20 @@ function assertAdmin(actor: KaravaliActor, operation: TrustedOperation): void {
   }
 }
 
+function assertSameOrganization(
+  actor: KaravaliActor,
+  recordOrgId: unknown,
+  entityLabel: string,
+): void {
+  if (!recordBelongsToOrganization(recordOrgId, actor.organizationId)) {
+    throw new TrustedApiError(
+      403,
+      'ORGANIZATION_MISMATCH',
+      `${entityLabel} belongs to a different organisation and cannot be accessed.`,
+    );
+  }
+}
+
 async function loadSettings(reader: ServerDataReader): Promise<BusinessSettings> {
   const settings = await reader.getDoc<BusinessSettings>('businessSettings', 'default');
   if (!settings) {
@@ -155,7 +172,10 @@ async function loadSettings(reader: ServerDataReader): Promise<BusinessSettings>
   return settings;
 }
 
-async function loadItemFallbackCosts(reader: ServerDataReader): Promise<{
+async function loadItemFallbackCosts(
+  reader: ServerDataReader,
+  actor?: KaravaliActor,
+): Promise<{
   itemsById: Map<string, BusinessItem>;
   fallbackCosts: Record<string, number>;
 }> {
@@ -163,6 +183,9 @@ async function loadItemFallbackCosts(reader: ServerDataReader): Promise<{
   const itemsById = new Map<string, BusinessItem>();
   const fallbackCosts: Record<string, number> = {};
   for (const item of items) {
+    if (actor && !recordBelongsToOrganization(item.organizationId, actor.organizationId)) {
+      continue;
+    }
     itemsById.set(item.id, item);
     fallbackCosts[item.id] = item.purchaseCostPaise ?? 0;
   }
@@ -212,12 +235,16 @@ async function assertSalesmanShopPermission(
   if (!shop) {
     throw new TrustedApiError(404, 'SHOP_NOT_FOUND', `Shop ${shopId} does not exist.`);
   }
+  assertSameOrganization(actor, shop.organizationId, `Shop ${shopId}`);
   if (actor.role === 'admin') return shop;
 
   const routes = await reader.listCollection<RoutePlan>('routes', 500);
   const ownedRouteIds = new Set<string>(actor.assignedRouteIds ?? []);
   for (const r of routes) {
-    if (r.salesmanUid === actor.uid) {
+    if (
+      r.salesmanUid === actor.uid &&
+      recordBelongsToOrganization(r.organizationId, actor.organizationId)
+    ) {
       ownedRouteIds.add(r.id);
     }
   }
@@ -255,10 +282,17 @@ export async function executeTrustedCommit(params: {
       `Operation "${String(op)}" is not in the trusted posting allowlist.`,
     );
   }
-  const idempotencyKey = asNonEmptyString(envelope.idempotencyKey, 'idempotencyKey');
-  if (idempotencyKey.length > 120) {
+  const rawIdempotencyKey = asNonEmptyString(envelope.idempotencyKey, 'idempotencyKey');
+  if (rawIdempotencyKey.length > 120) {
     throw new TrustedApiError(400, 'VALIDATION_ERROR', 'idempotencyKey must be at most 120 characters.');
   }
+  // Scope idempotency keys strictly by verified organisation + actor UID so two organisations
+  // or actors choosing identical client keys can never collide or leak committed doc IDs.
+  const actorOrgScopeHash = computePayloadHash({
+    organizationId: actor.organizationId,
+    actorUid: actor.uid,
+  });
+  const idempotencyKey = `${actorOrgScopeHash}_${rawIdempotencyKey}`;
   const payload = (envelope.payload && typeof envelope.payload === 'object'
     ? envelope.payload
     : {}) as Record<string, unknown>;
@@ -295,20 +329,76 @@ export async function executeTrustedCommit(params: {
 
       case 'sales_invoice': {
         const settings = await loadSettings(reader);
-        const { itemsById, fallbackCosts } = await loadItemFallbackCosts(reader);
+        const { itemsById, fallbackCosts } = await loadItemFallbackCosts(reader, actor);
         const rawLines = Array.isArray(payload.lines) ? payload.lines : [];
         if (rawLines.length === 0 || rawLines.length > 100) {
           throw new TrustedApiError(400, 'VALIDATION_ERROR', 'Invoice must contain 1 to 100 lines.');
         }
 
-        const partyId = asNonEmptyString(payload.partyId, 'payload.partyId');
-        const party = await reader.getDoc<Party>('parties', partyId);
-        if (!party) {
-          throw new TrustedApiError(404, 'PARTY_NOT_FOUND', `Customer party ${partyId} not found.`);
-        }
+        const rawPartyId = typeof payload.partyId === 'string' ? payload.partyId.trim() : '';
+        const rawShopId = typeof payload.shopId === 'string' ? payload.shopId.trim() : '';
+        let party: Party | null = null;
+        let shop: Shop | null = null;
 
-        const shopId = typeof payload.shopId === 'string' && payload.shopId.trim() ? payload.shopId.trim() : party.linkedShopId;
-        const shop = await assertSalesmanShopPermission(reader, actor, shopId);
+        if (rawPartyId) {
+          party = await reader.getDoc<Party>('parties', rawPartyId);
+          if (!party) {
+            throw new TrustedApiError(404, 'PARTY_NOT_FOUND', `Customer party ${rawPartyId} not found.`);
+          }
+          assertSameOrganization(actor, party.organizationId, `Party ${rawPartyId}`);
+          const resolvedShopId = rawShopId || party.linkedShopId;
+          shop = await assertSalesmanShopPermission(reader, actor, resolvedShopId);
+        } else if (rawShopId) {
+          shop = await assertSalesmanShopPermission(reader, actor, rawShopId);
+          if (!shop) {
+            throw new TrustedApiError(404, 'SHOP_NOT_FOUND', `Shop ${rawShopId} not found.`);
+          }
+          const allParties = await reader.listCollection<Party>('parties', 2000);
+          party =
+            allParties.find(
+              (p) =>
+                p.linkedShopId === shop!.id &&
+                recordBelongsToOrganization(p.organizationId, actor.organizationId),
+            ) ?? null;
+
+          if (!party) {
+            const canonicalPartyId = `party_shop_${shop.id}`;
+            party = {
+              id: canonicalPartyId,
+              organizationId: actor.organizationId,
+              type: 'customer',
+              name: shop.shopName,
+              contactPerson: shop.ownerName || shop.shopName,
+              phone: shop.phone || '',
+              email: '',
+              gstin: '',
+              billingAddress: [shop.floorUnit, shop.street, shop.area].filter(Boolean).join(', '),
+              shippingAddress: [shop.floorUnit, shop.street, shop.area].filter(Boolean).join(', '),
+              city: shop.town || settings.city || '',
+              pinCode: shop.pinCode || '',
+              stateCode: settings.stateCode || '29',
+              stateName: settings.stateName || 'Karnataka',
+              creditDays: 7,
+              creditLimitPaise: 0,
+              openingBalancePaise: 0,
+              openingBalanceSide: 'dr',
+              linkedShopId: shop.id,
+              notes: 'Auto-linked from Karavali Field shop',
+              active: true,
+              createdAtMs: nowMs,
+              updatedAtMs: nowMs,
+            };
+            if (reader.setDoc) {
+              await reader.setDoc('parties', party.id, party);
+            }
+          }
+        } else {
+          throw new TrustedApiError(
+            400,
+            'VALIDATION_ERROR',
+            'Either payload.partyId or payload.shopId is required for sales_invoice.',
+          );
+        }
 
         // Enforce warehouse ownership strictly:
         // - Salesman MUST bill exclusively from their own assigned salesman warehouse
@@ -339,6 +429,7 @@ export async function executeTrustedCommit(params: {
             throw new TrustedApiError(404, 'WAREHOUSE_NOT_FOUND', `Warehouse ${whId} not found.`);
           }
         }
+        assertSameOrganization(actor, warehouse.organizationId, `Warehouse ${warehouse.id}`);
 
         // Authoritatively reconstruct lines from Firestore item master (NEVER trust client prices/taxes/totals!)
         const serverLinesInput: Array<{
@@ -493,8 +584,10 @@ export async function executeTrustedCommit(params: {
           if (!account || !account.active) {
             throw new TrustedApiError(422, 'ACCOUNT_NOT_FOUND', `Cash/Bank account ${accountId} not found or inactive.`);
           }
+          assertSameOrganization(actor, account.organizationId, `Cash/Bank account ${accountId}`);
+          const safeIdemPrefix = sanitizeIdempotencyDocId(idempotencyKey).slice(0, 48);
           resolvedInitialPayments.push({
-            id: typeof rp.id === 'string' && rp.id.trim() ? rp.id.trim() : `pay_${nowMs}_${i + 1}`,
+            id: typeof rp.id === 'string' && rp.id.trim() ? rp.id.trim() : `pay_${safeIdemPrefix}_${i + 1}`,
             mode,
             account,
             amountPaise: amt,
@@ -508,7 +601,7 @@ export async function executeTrustedCommit(params: {
         const docId =
           typeof payload.id === 'string' && payload.id.trim()
             ? payload.id.trim()
-            : `inv_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
+            : `inv_${sanitizeIdempotencyDocId(idempotencyKey).slice(0, 60)}`;
 
         // Always derive salesman attribution from verified token for salesman actors
         const effectiveSalesmanUid =
@@ -526,6 +619,7 @@ export async function executeTrustedCommit(params: {
 
         const invoiceDraft: SalesDocument = {
           id: docId,
+          organizationId: actor.organizationId,
           docType: 'invoice',
           docNumber: '',
           financialYear: getIndianFinancialYear(docDate, settings.fyStartMonth),
@@ -565,7 +659,7 @@ export async function executeTrustedCommit(params: {
           salesmanUid: effectiveSalesmanUid,
           salesmanName: effectiveSalesmanName,
           routeId: shop?.routeId ?? (typeof payload.routeId === 'string' ? payload.routeId : undefined),
-          shopId: shop?.id ?? shopId,
+          shopId: shop?.id ?? (rawShopId || undefined),
           isPosSale: Boolean(payload.isPosSale),
           createdByUid: actor.uid,
           createdAtMs: nowMs,
@@ -1157,27 +1251,48 @@ export async function executeTrustedCommit(params: {
         const qty = asPositiveNumber(payload.qty, 'payload.qty');
         const item = await reader.getDoc<BusinessItem>('items', itemId);
         if (!item) throw new TrustedApiError(404, 'ITEM_NOT_FOUND', `Item ${itemId} not found.`);
+        if (!recordBelongsToOrganization(item.organizationId, actor.organizationId)) {
+          throw new TrustedApiError(403, 'ORGANIZATION_MISMATCH', 'Cannot allocate an item from another organisation.');
+        }
 
-        const targetUser = await reader.getDoc<{ name?: string; role?: string; active?: boolean }>('users', salesmanUid);
+        const targetUser = await reader.getDoc<{
+          name?: string;
+          role?: string;
+          active?: boolean;
+          organizationId?: string;
+        }>('users', salesmanUid);
         if (!targetUser || targetUser.active === false || targetUser.role !== 'salesman') {
           throw new TrustedApiError(422, 'INVALID_SALESMAN', `Active salesman ${salesmanUid} not found.`);
         }
+        if (!recordBelongsToOrganization(targetUser.organizationId, actor.organizationId)) {
+          throw new TrustedApiError(
+            403,
+            'ORGANIZATION_MISMATCH',
+            'Cannot allocate stock to a salesman belonging to another organisation.',
+          );
+        }
 
-        const warehouses = await reader.listCollection<Warehouse>('warehouses', 200);
+        const warehouses = (await reader.listCollection<Warehouse>('warehouses', 200)).filter((w) =>
+          recordBelongsToOrganization(w.organizationId, actor.organizationId),
+        );
         const fromWhId = typeof payload.fromWarehouseId === 'string' && payload.fromWarehouseId.trim() ? payload.fromWarehouseId.trim() : '';
         const fromWarehouse = fromWhId
           ? warehouses.find((w) => w.id === fromWhId)
           : getMainWarehouse(warehouses);
         if (!fromWarehouse) {
-          throw new TrustedApiError(404, 'WAREHOUSE_NOT_FOUND', 'Source main warehouse not found.');
+          throw new TrustedApiError(404, 'WAREHOUSE_NOT_FOUND', 'Source main warehouse not found in your organisation.');
         }
 
-        const { warehouse: toWarehouse, created } = findOrCreateSalesmanWarehouse(
+        const { warehouse: toWarehouseRaw, created } = findOrCreateSalesmanWarehouse(
           warehouses,
           salesmanUid,
           targetUser.name || salesmanUid,
           nowMs,
         );
+        const toWarehouse: Warehouse = {
+          ...toWarehouseRaw,
+          organizationId: toWarehouseRaw.organizationId || actor.organizationId,
+        };
         if (created && reader.setDoc) {
           await reader.setDoc('warehouses', toWarehouse.id, toWarehouse);
         }
@@ -1210,11 +1325,16 @@ export async function executeTrustedCommit(params: {
         const qty = asPositiveNumber(payload.qty, 'payload.qty');
         const item = await reader.getDoc<BusinessItem>('items', itemId);
         if (!item) throw new TrustedApiError(404, 'ITEM_NOT_FOUND', `Item ${itemId} not found.`);
+        if (!recordBelongsToOrganization(item.organizationId, actor.organizationId)) {
+          throw new TrustedApiError(403, 'ORGANIZATION_MISMATCH', 'Item does not belong to your organisation.');
+        }
 
-        const warehouses = await reader.listCollection<Warehouse>('warehouses', 200);
+        const warehouses = (await reader.listCollection<Warehouse>('warehouses', 200)).filter((w) =>
+          recordBelongsToOrganization(w.organizationId, actor.organizationId),
+        );
         const mainWarehouse = getMainWarehouse(warehouses);
         if (!mainWarehouse) {
-          throw new TrustedApiError(404, 'WAREHOUSE_NOT_FOUND', 'Main warehouse not found.');
+          throw new TrustedApiError(404, 'WAREHOUSE_NOT_FOUND', 'Main warehouse not found in your organisation.');
         }
 
         let fromWarehouse: Warehouse | undefined;

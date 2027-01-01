@@ -37,6 +37,7 @@ function makeShopDoc(overrides = {}) {
     clientId: 'shop_one',
     shopName: 'Sri Lakshmi Mart',
     ownerName: 'Manjunath Gowda',
+    organizationId: 'org_karavali_default',
     phone: '9845012345',
     floorUnit: 'Shop 4',
     street: 'ITPL Main Road',
@@ -49,7 +50,7 @@ function makeShopDoc(overrides = {}) {
     gpsAccuracyM: 12,
     addressStatus: 'manual',
     photoUrl: 'firestore:shopPhotos/shop_one',
-    status: 'pending_approval',
+    status: 'active',
     createdByUid: 'salesman_1',
     createdByName: 'Ravi Kumar',
     createdByRole: 'salesman',
@@ -64,6 +65,7 @@ function makeShopDoc(overrides = {}) {
 
 function makePhotoDoc(overrides = {}) {
   return {
+    organizationId: 'org_karavali_default',
     shopId: 'shop_one',
     ownerUid: 'salesman_1',
     mimeType: 'image/jpeg',
@@ -78,6 +80,7 @@ function makePhotoDoc(overrides = {}) {
 function makeRouteDoc(overrides = {}) {
   return {
     id: 'route_east',
+    organizationId: 'org_karavali_default',
     name: 'Monday - Whitefield',
     salesmanUid: 'salesman_2',
     salesmanName: 'Suresh Rao',
@@ -103,6 +106,7 @@ function getIndiaDateString(nowMs = Date.now()) {
 function makeVisitDoc(overrides = {}) {
   return {
     id: 'v_today_aaa11111bbb22222',
+    organizationId: 'org_karavali_default',
     routeId: 'route_east',
     routeName: 'Monday - Whitefield',
     routeDate: getIndiaDateString(),
@@ -141,6 +145,7 @@ function makeVisitDoc(overrides = {}) {
 function makeSaleDoc(overrides = {}) {
   return {
     id: 'v_today_aaa11111bbb22222',
+    organizationId: 'org_karavali_default',
     visitId: 'v_today_aaa11111bbb22222',
     routeId: 'route_east',
     routeName: 'Monday - Whitefield',
@@ -343,6 +348,7 @@ test('salesman can read own shops and shops/photos on currently assigned routes 
   await assertSucceeds(getDoc(doc(s2Db, 'shopPhotos', 'shop_admin_assigned')));
   await assertSucceeds(getDocs(query(
     collection(s2Db, 'shops'),
+    where('organizationId', '==', 'org_karavali_default'),
     where('assignedSalesmanUids', 'array-contains', 'salesman_2'),
   )));
   await assertSucceeds(getDoc(doc(s2Db, 'routes', 'route_east')));
@@ -428,6 +434,7 @@ test('salesman can edit own approved shop and photo (no status change, no others
   // Owner can append shopChangeLogs, cannot read/update/delete; admin can read
   await assertSucceeds(setDoc(doc(s1Db, 'shopChangeLogs', 'slog_001'), {
     id: 'slog_001',
+    organizationId: 'org_karavali_default',
     shopId: 'shop_s1_approved',
     shopName: 'Sri Lakshmi Mart',
     changedByUid: 'salesman_1',
@@ -469,6 +476,7 @@ test('visits enforce server timestamps, one open visit lock, reasons, and cross-
     checkInAt: Timestamp.fromMillis(Date.now() - 86_400_000),
   }));
   fakeBatch.set(doc(s2Db, 'activeVisits', 'salesman_2'), {
+    organizationId: 'org_karavali_default',
     salesmanUid: 'salesman_2',
     visitId,
     routeId: 'route_east',
@@ -487,6 +495,7 @@ test('visits enforce server timestamps, one open visit lock, reasons, and cross-
     flagReasonText: '',
   }));
   missingFlagReasonBatch.set(doc(s2Db, 'activeVisits', 'salesman_2'), {
+    organizationId: 'org_karavali_default',
     salesmanUid: 'salesman_2',
     visitId,
     routeId: 'route_east',
@@ -500,6 +509,7 @@ test('visits enforce server timestamps, one open visit lock, reasons, and cross-
   const checkInBatch = writeBatch(s2Db);
   checkInBatch.set(doc(s2Db, 'visits', visitId), makeVisitDoc({ id: visitId }));
   checkInBatch.set(doc(s2Db, 'activeVisits', 'salesman_2'), {
+    organizationId: 'org_karavali_default',
     salesmanUid: 'salesman_2',
     visitId,
     routeId: 'route_east',
@@ -513,6 +523,7 @@ test('visits enforce server timestamps, one open visit lock, reasons, and cross-
   const secondBatch = writeBatch(s2Db);
   secondBatch.set(doc(s2Db, 'visits', secondVisitId), makeVisitDoc({ id: secondVisitId }));
   secondBatch.set(doc(s2Db, 'activeVisits', 'salesman_2'), {
+    organizationId: 'org_karavali_default',
     salesmanUid: 'salesman_2',
     visitId: secondVisitId,
     routeId: 'route_east',
@@ -684,6 +695,7 @@ test('saleEntries enforce balance, no negatives/overpayment, same-day IST edit w
   // Sale change log: owner can append same-day, cannot read; admin reads
   await assertSucceeds(setDoc(doc(s2Db, 'saleChangeLogs', 'salelog_001'), {
     id: 'salelog_001',
+    organizationId: 'org_karavali_default',
     saleId: todayVisitId,
     visitId: todayVisitId,
     shopId: 'shop_admin_assigned',
@@ -1109,6 +1121,7 @@ test('Phase 5.5: Salesman can create minimal active shop on own permitted route,
 
   const minimalShopOnOwnRoute = {
     id: 'shop_p55_own_route_1',
+    organizationId: 'org_karavali_default',
     clientId: 'shop_p55_own_route_1',
     shopName: 'Kolar Milk & Kirana',
     ownerName: '',
@@ -1126,11 +1139,11 @@ test('Phase 5.5: Salesman can create minimal active shop on own permitted route,
     photoUrl: '',
     remarks: '',
     routeId: 'route_east',
-    status: 'approved',
+    status: 'active',
     createdByUid: 'salesman_2',
     createdByName: 'Suresh Rao',
     createdByRole: 'salesman',
-    approvedByUid: 'salesman_2',
+    approvedByUid: '',
     rejectionReason: '',
     assignedSalesmanUids: ['salesman_2'],
     createdAt: serverTimestamp(),
@@ -1342,6 +1355,316 @@ test('Phase 5.7 Security Matrix: strict isAdmin() AND policy (claim + admins/{ui
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(getDoc(doc(unauthDb, 'items', 'item_sec_check')));
   await assertFails(getDoc(doc(unauthDb, 'shops', 'shop_admin_assigned')));
+
+  // 9. Bootstrap admin email (verified, no custom claim yet) -> ALLOW admin read & self-bootstrap
+  const bootstrapAdminDb = testEnv.authenticatedContext('bootstrap_owner_uid', {
+    email: 'suhaid.dev@gmail.com',
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(getDoc(doc(bootstrapAdminDb, 'items', 'item_sec_check')));
+  await assertSucceeds(getDoc(doc(bootstrapAdminDb, 'shops', 'shop_one')));
+  await assertSucceeds(
+    setDoc(doc(bootstrapAdminDb, 'users', 'bootstrap_owner_uid'), {
+      uid: 'bootstrap_owner_uid',
+      email: 'suhaid.dev@gmail.com',
+      displayName: 'Suhaid',
+      phone: '',
+      role: 'admin',
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  await assertSucceeds(
+    setDoc(doc(bootstrapAdminDb, 'admins', 'bootstrap_owner_uid'), {
+      uid: 'bootstrap_owner_uid',
+      email: 'suhaid.dev@gmail.com',
+      grantedAt: serverTimestamp(),
+    }),
+  );
+
+  // 10. Unverified token claiming bootstrap admin email -> DENY everywhere
+  const unverifiedBootstrapDb = testEnv.authenticatedContext('unverified_owner_uid', {
+    email: 'suhaid.dev@gmail.com',
+    email_verified: false,
+  }).firestore();
+  await assertFails(getDoc(doc(unverifiedBootstrapDb, 'items', 'item_sec_check')));
+  await assertFails(getDoc(doc(unverifiedBootstrapDb, 'shops', 'shop_one')));
 });
+
+test('Phase 5.12.1: unassigned pending registration, legacy Phase 5.10 fallback, self-escalation denial, pending data isolation, and multi-Admin org visibility', async () => {
+  // 1. Brand-new verified Google user creates own unassigned pending profile (Phase 5.12.1 schema) -> ALLOW
+  const newUserDb = testEnv.authenticatedContext('google_pending_new_1', {
+    email: 'delight.test@karavali-field.invalid',
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(
+    setDoc(doc(newUserDb, 'users', 'google_pending_new_1'), {
+      uid: 'google_pending_new_1',
+      email: 'delight.test@karavali-field.invalid',
+      displayName: 'Delight New User',
+      phone: '',
+      role: 'pending',
+      active: false,
+      accountStatus: 'pending_approval',
+      organizationId: 'org_karavali_default',
+      authProvider: 'google.com',
+      lastLoginAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+
+  // 2. Brand-new verified Google user creates legacy Phase 5.10 minimal profile (salesman, active: false, no accountStatus) -> ALLOW
+  const legacyUserDb = testEnv.authenticatedContext('google_pending_legacy_1', {
+    email: 'legacy.pending@karavali-field.invalid',
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(
+    setDoc(doc(legacyUserDb, 'users', 'google_pending_legacy_1'), {
+      uid: 'google_pending_legacy_1',
+      email: 'legacy.pending@karavali-field.invalid',
+      displayName: 'Legacy Pending User',
+      phone: '',
+      role: 'salesman',
+      active: false,
+      organizationId: 'org_karavali_default',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+
+  // 3. Self-registration attack vectors MUST ALL FAIL
+  const attackerDb = testEnv.authenticatedContext('attacker_pending_1', {
+    email: 'attacker@karavali-field.invalid',
+    email_verified: true,
+  }).firestore();
+  // 3a. Cannot create another UID's profile
+  await assertFails(
+    setDoc(doc(attackerDb, 'users', 'some_other_uid'), {
+      uid: 'some_other_uid',
+      email: 'attacker@karavali-field.invalid',
+      displayName: 'Spoof UID',
+      phone: '',
+      role: 'pending',
+      active: false,
+      accountStatus: 'pending_approval',
+      organizationId: 'org_karavali_default',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  // 3b. Cannot self-create with role: 'admin'
+  await assertFails(
+    setDoc(doc(attackerDb, 'users', 'attacker_pending_1'), {
+      uid: 'attacker_pending_1',
+      email: 'attacker@karavali-field.invalid',
+      displayName: 'Fake Admin',
+      phone: '',
+      role: 'admin',
+      active: false,
+      accountStatus: 'pending_approval',
+      organizationId: 'org_karavali_default',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  // 3c. Cannot self-create with active: true (even as role: 'pending' or 'salesman')
+  await assertFails(
+    setDoc(doc(attackerDb, 'users', 'attacker_pending_1'), {
+      uid: 'attacker_pending_1',
+      email: 'attacker@karavali-field.invalid',
+      displayName: 'Self Active Pending',
+      phone: '',
+      role: 'pending',
+      active: true,
+      accountStatus: 'active',
+      organizationId: 'org_karavali_default',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  // 3d. Cannot self-create with mismatched email, forged orgId, or forged approvedByUid
+  await assertFails(
+    setDoc(doc(attackerDb, 'users', 'attacker_pending_1'), {
+      uid: 'attacker_pending_1',
+      email: 'other@karavali-field.invalid',
+      displayName: 'Email Mismatch',
+      phone: '',
+      role: 'pending',
+      active: false,
+      accountStatus: 'pending_approval',
+      organizationId: 'org_karavali_default',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  await assertFails(
+    setDoc(doc(attackerDb, 'users', 'attacker_pending_1'), {
+      uid: 'attacker_pending_1',
+      email: 'attacker@karavali-field.invalid',
+      displayName: 'Org Spoof',
+      phone: '',
+      role: 'pending',
+      active: false,
+      accountStatus: 'pending_approval',
+      organizationId: 'org_other_distributor',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  await assertFails(
+    setDoc(doc(attackerDb, 'users', 'attacker_pending_1'), {
+      uid: 'attacker_pending_1',
+      email: 'attacker@karavali-field.invalid',
+      displayName: 'Forged Approval',
+      phone: '',
+      role: 'pending',
+      active: false,
+      accountStatus: 'pending_approval',
+      organizationId: 'org_karavali_default',
+      approvedByUid: 'admin_1',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  // 3e. Unverified email CANNOT self-create
+  const unverifiedDb = testEnv.authenticatedContext('unverified_pending_1', {
+    email: 'unverified@karavali-field.invalid',
+    email_verified: false,
+  }).firestore();
+  await assertFails(
+    setDoc(doc(unverifiedDb, 'users', 'unverified_pending_1'), {
+      uid: 'unverified_pending_1',
+      email: 'unverified@karavali-field.invalid',
+      displayName: 'Unverified',
+      phone: '',
+      role: 'pending',
+      active: false,
+      accountStatus: 'pending_approval',
+      organizationId: 'org_karavali_default',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+
+  // 4. Owner self-update: displayName/phone/lastLoginAt ALLOWED; role/active/accountStatus/organizationId DENIED
+  await assertSucceeds(
+    updateDoc(doc(newUserDb, 'users', 'google_pending_new_1'), {
+      displayName: 'Delight Updated',
+      lastLoginAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  await assertFails(
+    updateDoc(doc(newUserDb, 'users', 'google_pending_new_1'), {
+      role: 'salesman',
+      active: true,
+      accountStatus: 'active',
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  await assertFails(
+    updateDoc(doc(newUserDb, 'users', 'google_pending_new_1'), {
+      organizationId: 'org_other_distributor',
+      updatedAt: serverTimestamp(),
+    }),
+  );
+
+  // 5. Pending user has ZERO access to any operational/field/business collection or team user list
+  await assertFails(getDoc(doc(newUserDb, 'shops', 'shop_one')));
+  await assertFails(getDocs(collection(newUserDb, 'shops')));
+  await assertFails(getDocs(collection(newUserDb, 'routes')));
+  await assertFails(getDocs(collection(newUserDb, 'visits')));
+  await assertFails(getDocs(collection(newUserDb, 'saleEntries')));
+  await assertFails(getDoc(doc(newUserDb, 'items', 'item_sec_check')));
+  await assertFails(getDocs(collection(newUserDb, 'salesDocuments')));
+  await assertFails(getDocs(collection(newUserDb, 'users')));
+
+  // 6. Multi-Admin same-org visibility: Admin 2 can read both new pending profiles, Admin 1, and approve pending -> salesman
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const now = serverTimestamp();
+    await setDoc(doc(db, 'users', 'admin_second_org1'), {
+      uid: 'admin_second_org1',
+      email: 'admin2@karavali-field.invalid',
+      displayName: 'Second Admin',
+      phone: '',
+      role: 'admin',
+      active: true,
+      accountStatus: 'active',
+      organizationId: 'org_karavali_default',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await setDoc(doc(db, 'admins', 'admin_second_org1'), {
+      uid: 'admin_second_org1',
+      email: 'admin2@karavali-field.invalid',
+      organizationId: 'org_karavali_default',
+      active: true,
+      grantedAt: now,
+    });
+    await setDoc(doc(db, 'users', 'admin_other_org'), {
+      uid: 'admin_other_org',
+      email: 'admin@other-org.invalid',
+      displayName: 'Other Org Admin',
+      phone: '',
+      role: 'admin',
+      active: true,
+      accountStatus: 'active',
+      organizationId: 'org_other_distributor',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await setDoc(doc(db, 'admins', 'admin_other_org'), {
+      uid: 'admin_other_org',
+      email: 'admin@other-org.invalid',
+      organizationId: 'org_other_distributor',
+      active: true,
+      grantedAt: now,
+    });
+  });
+
+  const admin2Db = testEnv.authenticatedContext('admin_second_org1', {
+    email: 'admin2@karavali-field.invalid',
+    email_verified: true,
+    role: 'admin',
+    organizationId: 'org_karavali_default',
+  }).firestore();
+  await assertSucceeds(getDoc(doc(admin2Db, 'users', 'google_pending_new_1')));
+  await assertSucceeds(getDoc(doc(admin2Db, 'users', 'google_pending_legacy_1')));
+  // Admin 2 cannot set role: 'pending' with active: true (enforced by isValidUserProfile invariant)
+  await assertFails(
+    updateDoc(doc(admin2Db, 'users', 'google_pending_new_1'), {
+      role: 'pending',
+      active: true,
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  // Admin 2 CAN assign pending user to active Field Salesman
+  await assertSucceeds(
+    updateDoc(doc(admin2Db, 'users', 'google_pending_new_1'), {
+      role: 'salesman',
+      active: true,
+      accountStatus: 'active',
+      approvedByUid: 'admin_second_org1',
+      approvedAt: serverTimestamp(),
+      updatedByUid: 'admin_second_org1',
+      updatedAt: serverTimestamp(),
+    }),
+  );
+
+  // Cross-org Admin DENIED reading or modifying org_karavali_default pending user
+  const otherOrgAdminDb = testEnv.authenticatedContext('admin_other_org', {
+    email: 'admin@other-org.invalid',
+    email_verified: true,
+    role: 'admin',
+    organizationId: 'org_other_distributor',
+  }).firestore();
+  await assertFails(getDoc(doc(otherOrgAdminDb, 'users', 'google_pending_new_1')));
+  await assertFails(getDoc(doc(otherOrgAdminDb, 'users', 'google_pending_legacy_1')));
+});
+
+
 
 

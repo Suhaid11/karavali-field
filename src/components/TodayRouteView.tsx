@@ -8,13 +8,12 @@ import {
   LogIn,
   LogOut,
   Map as MapIcon,
-  Navigation,
   Receipt,
   SkipForward,
 } from 'lucide-react';
 import type { ActiveVisitLock, RoutePlan, SaleEntry, Shop, VisitRecord } from '../types';
 import type { Translations } from '../i18n/translations';
-import { buildNavigationLink, detectNavPlatform, formatDistance, formatShopAddress } from '../utils/geo';
+import { formatDistance, formatShopAddress } from '../utils/geo';
 import {
   formatIndiaDateLabel,
   formatIndiaTime,
@@ -30,6 +29,7 @@ import {
   type RoadRouteResult,
 } from '../utils/routing';
 import { formatINR } from '../utils/sales';
+import { GoogleMapsNavButton } from './GoogleMapsNavButton';
 import { TodayRouteMap } from './RouteMaps';
 import {
   VisitActionModal,
@@ -67,7 +67,6 @@ export function TodayRouteView({
   onNewInvoice,
 }: TodayRouteViewProps) {
   const todayIst = getIndiaDateString();
-  const navPlatform = useMemo(() => detectNavPlatform(), []);
   const shopById = useMemo(() => getShopByIdMap(shops), [shops]);
 
   const todaysRoutes = useMemo(
@@ -150,6 +149,11 @@ export function TodayRouteView({
   const progress = useMemo(
     () => summarizeRouteProgress(orderedStops.map((s) => s.shop.id), visitsByShopId),
     [orderedStops, visitsByShopId],
+  );
+
+  const nextStop = useMemo(
+    () => orderedStops.find((s) => s.status === 'open' || s.status === 'pending') ?? null,
+    [orderedStops],
   );
 
   const openVisitTarget = useMemo(() => {
@@ -256,6 +260,25 @@ export function TodayRouteView({
               <div className="text-[11px] font-medium text-warn">{roadRouteErr}</div>
             )}
           </div>
+
+          {nextStop && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-canvas border border-line px-3 py-2">
+              <div className="min-w-0 text-xs">
+                <div className="text-ink-muted font-medium">
+                  #{nextStop.sequenceNumber} · {nextStop.shop.area || nextStop.shop.town}
+                </div>
+                <div className="font-bold text-ink truncate">{nextStop.shop.shopName}</div>
+              </div>
+              <GoogleMapsNavButton
+                coordinates={{ lat: nextStop.shop.lat, lng: nextStop.shop.lng }}
+                shopName={nextStop.shop.shopName}
+                label={t.navigateNextStop}
+                unavailableMessage={t.locationUnavailableGps}
+                compact
+                showUnavailableHint
+              />
+            </div>
+          )}
 
           {activeVisitLock && (
             <div className="rounded-xl bg-warn-soft border border-warn/30 px-3 py-2.5 text-xs flex items-center justify-between gap-2">
@@ -398,15 +421,13 @@ export function TodayRouteView({
 
                 {/* Action buttons */}
                 <div className="flex flex-wrap items-center gap-2 pl-11">
-                  <a
-                    href={buildNavigationLink(stop.shop.lat, stop.shop.lng, stop.shop.shopName, navPlatform)}
-                    target={navPlatform === 'desktop' ? '_blank' : undefined}
-                    rel={navPlatform === 'desktop' ? 'noreferrer' : undefined}
-                    className="min-h-[40px] px-3 rounded-xl border border-line bg-surface text-xs font-semibold text-ink hover:bg-surface-muted inline-flex items-center gap-1.5"
-                  >
-                    <Navigation className="h-3.5 w-3.5 text-brand" />
-                    <span>{t.navigate}</span>
-                  </a>
+                  <GoogleMapsNavButton
+                    coordinates={{ lat: stop.shop.lat, lng: stop.shop.lng }}
+                    shopName={stop.shop.shopName}
+                    label={t.navigateGoogleMaps}
+                    unavailableMessage={t.locationUnavailableGps}
+                    showUnavailableHint
+                  />
 
                   {stop.status === 'pending' && activeRoute && (
                     <>

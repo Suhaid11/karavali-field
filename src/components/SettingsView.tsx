@@ -1,7 +1,14 @@
-import { LogOut, RefreshCw } from 'lucide-react';
+import { useState } from 'react';
+import { LogOut, Navigation, RefreshCw } from 'lucide-react';
 import type { AppUser, AuthMode, LanguageCode, UserRole } from '../types';
 import { LANGUAGE_OPTIONS, type Translations } from '../i18n/translations';
+import type { GoogleMapsTravelMode } from '../utils/googleMapsNavigation';
+import { loadNavTravelMode, saveNavTravelMode } from '../utils/teamManagement';
 import { PWAInstallButton } from './PWAInstallButton';
+import {
+  SystemDiagnosticsPanel,
+  type SystemDiagnosticsPanelProps,
+} from './SystemDiagnosticsPanel';
 
 interface SettingsViewProps {
   t: Translations;
@@ -10,6 +17,11 @@ interface SettingsViewProps {
   lang: LanguageCode;
   isOnline: boolean;
   offlineQueueCount: number;
+  organizationId: string;
+  provisioning: SystemDiagnosticsPanelProps['provisioning'];
+  collectionDiagnostics: SystemDiagnosticsPanelProps['collections'];
+  onForceRefreshPermissions: SystemDiagnosticsPanelProps['onForceRefreshPermissions'];
+  onRunServerReadCheck: SystemDiagnosticsPanelProps['onRunServerReadCheck'];
   onChangeLang: (lang: LanguageCode) => void;
   onSwitchPreviewRole: (role: UserRole) => void;
   onSyncOfflineQueue: () => void;
@@ -23,17 +35,33 @@ export function SettingsView({
   lang,
   isOnline,
   offlineQueueCount,
+  organizationId,
+  provisioning,
+  collectionDiagnostics,
+  onForceRefreshPermissions,
+  onRunServerReadCheck,
   onChangeLang,
   onSwitchPreviewRole,
   onSyncOfflineQueue,
   onSignOut,
 }: SettingsViewProps) {
+  const [navTravelMode, setNavTravelMode] = useState<GoogleMapsTravelMode>(() => loadNavTravelMode());
+  const handleSelectNavMode = (mode: GoogleMapsTravelMode) => {
+    setNavTravelMode(saveNavTravelMode(mode));
+  };
+
+  const navModes: { value: GoogleMapsTravelMode; label: string }[] = [
+    { value: 'driving', label: t.navModeDriving },
+    { value: 'two-wheeler', label: t.navModeTwoWheeler },
+    { value: 'walking', label: t.navModeWalking },
+  ];
+
   const phases = [
     { label: t.phase1Label, status: t.phaseStatusActive, active: true },
     { label: t.phase2Label, status: t.phaseStatusActive, active: true },
     { label: t.phase3Label, status: t.phaseStatusActive, active: true },
     { label: t.phase4Label, status: t.phaseStatusReady, active: true },
-    { label: t.phase5Label, status: t.upcomingStatus, active: false },
+    { label: t.phase5Label, status: t.phaseStatusActive, active: true },
   ];
 
   return (
@@ -48,6 +76,8 @@ export function SettingsView({
           <span className="font-semibold text-brand">
             {user.role === 'admin' ? t.adminRole : t.salesmanRole}
           </span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono text-ink">{organizationId}</span>
           <span aria-hidden="true">·</span>
           <span>{isOnline ? t.onlineLabel : t.offlineLabel}</span>
           {authMode === 'preview' && (
@@ -105,6 +135,49 @@ export function SettingsView({
         </div>
       </section>
 
+      <section className="rounded-2xl bg-surface border border-line p-5 space-y-3">
+        <div className="flex items-center gap-2">
+          <Navigation className="h-4 w-4 text-brand shrink-0" aria-hidden="true" />
+          <h2 className="text-sm font-bold text-ink">{t.navTravelModeTitle}</h2>
+        </div>
+        <div
+          className="grid grid-cols-3 gap-2"
+          role="group"
+          aria-label={t.navTravelModeTitle}
+          data-testid="nav-travel-mode-selector"
+        >
+          {navModes.map((mode) => (
+            <button
+              key={mode.value}
+              type="button"
+              data-testid={`nav-mode-${mode.value}`}
+              aria-pressed={navTravelMode === mode.value}
+              onClick={() => handleSelectNavMode(mode.value)}
+              className={`h-11 rounded-xl border text-xs sm:text-sm font-semibold transition-colors ${
+                navTravelMode === mode.value
+                  ? 'border-brand bg-brand-soft text-brand'
+                  : 'border-line bg-surface text-ink hover:bg-surface-muted'
+              }`}
+            >
+              {mode.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {user.role === 'admin' && (
+        <SystemDiagnosticsPanel
+          user={user}
+          authMode={authMode}
+          isOnline={isOnline}
+          organizationId={organizationId}
+          provisioning={provisioning}
+          collections={collectionDiagnostics}
+          onForceRefreshPermissions={onForceRefreshPermissions}
+          onRunServerReadCheck={onRunServerReadCheck}
+        />
+      )}
+
       {offlineQueueCount > 0 && (
         <section className="rounded-2xl bg-surface border border-line p-5 flex items-center justify-between gap-4">
           <div>
@@ -155,3 +228,4 @@ export function SettingsView({
     </div>
   );
 }
+

@@ -4,16 +4,20 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   ClipboardCheck,
+  Cloud,
+  CloudOff,
   IndianRupee,
   Package,
   Plus,
   Printer,
   Receipt,
+  RefreshCw,
   RotateCcw,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
+import { firebaseConfig } from '../firebase';
 import type { AppUser, AuthMode, LanguageCode, RoutePlan, Shop } from '../types';
 import type {
   BusinessItem,
@@ -39,9 +43,29 @@ import { getItemStockQty } from '../utils/inventory';
 import { getIndiaDateString } from '../utils/routes';
 import { generateClientId } from '../utils/validation';
 import {
+  commitTrustedBusinessOperation,
   fetchSalesmanCatalogApi,
+  fetchSalesmanMySalesApi,
+  fetchSalesmanMyStockApi,
+  fetchServerCapabilitiesApi,
   TrustedClientRequestError,
+  type ServerCapabilitiesResponse,
 } from '../utils/trustedApiClient';
+import {
+  buildCloudSalesmanDataset,
+  formatOfflineDraftStateLabel,
+  isPermanentDraftRejection,
+  loadOfflineInvoiceDrafts,
+  removeOfflineInvoiceDraft,
+  resolveCloudSyncStatus,
+  syncOfflineInvoiceDrafts,
+  updateOfflineInvoiceDraftState,
+  upsertOfflineInvoiceDraft,
+  type OfflineInvoiceDraft,
+  type OfflineInvoiceDraftPayment,
+  type SalesmanMySalesApiPayload,
+  type SalesmanMyStockApiPayload,
+} from '../utils/salesmanCloudSync';
 import {
   buildDistributorSalesReport,
   buildSalesmanStockReconciliation,
@@ -169,7 +193,21 @@ export function SalesmanDistributorView({
     failedStage: 'cash' | 'upi';
     errorMessage: string;
   } | null>(null);
-  const [scopedReadWarning, setScopedReadWarning] = useState<string | null>(null);
+  const [serverCapabilities, setServerCapabilities] = useState<ServerCapabilitiesResponse | null>(null);
+  const [cloudReadVerified, setCloudReadVerified] = useState(false);
+  const [cloudReadError, setCloudReadError] = useState<string | null>(null);
+  const [cloudStockQtyMap, setCloudStockQtyMap] = useState<Record<string, number> | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+  const currentOrgId = currentUser.organizationId || 'org_karavali_default';
+  const [offlineDrafts, setOfflineDrafts] = useState<OfflineInvoiceDraft[]>(() =>
+    loadOfflineInvoiceDrafts(currentUser.uid, currentOrgId),
+  );
+  const [syncingDrafts, setSyncingDrafts] = useState(false);
+  const syncDraftsLockRef = useRef(false);
+  const activeOwnerUidRef = useRef(currentUser.uid);
+  activeOwnerUidRef.current = currentUser.uid;
   const invoiceLockRef = useRef(false);
   const invoiceOpKeyRef = useRef<string | null>(null);
 
@@ -192,35 +230,213 @@ export function SalesmanDistributorView({
   const [varianceReasons, setVarianceReasons] = useState<Record<string, string>>({});
   const [eodNotes, setEodNotes] = useState<EodReconciliationNote[]>(() => loadEodReconNotes());
 
+  useEffect(() => {
+    setOfflineDrafts(loadOfflineInvoiceDrafts(currentUser.uid, currentOrgId));
+  }, [currentUser.uid, currentOrgId]);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
   const refreshDataset = useCallback(async () => {
     setLoading(true);
     try {
       if (authMode === 'firebase') {
-        try {
-          await fetchSalesmanCatalogApi();
-          setScopedReadWarning(null);
-        } catch (err) {
-          if (err instanceof TrustedClientRequestError && err.status === 503) {
-            setScopedReadWarning(
-              'Server-side Salesman Business API is fail-closed in this environment. Showing local preview ledger for reference only; live Cloud Firestore commits remain disabled.',
-            );
-          } else if (err instanceof TrustedClientRequestError) {
-            setScopedReadWarning(err.message);
+        const caps = await fetchServerCapabilitiesApi();
+        setServerCapabilities(caps);
+
+        if (caps?.trustedPostingCommitEnabled) {
+          try {
+            const [catalog, myStock, mySales] = await Promise.all([
+              fetchSalesmanCatalogApi(),
+              fetchSalesmanMyStockApi(today) as Promise<SalesmanMyStockApiPayload>,
+              fetchSalesmanMySalesApi({ limit: 200 }) as Promise<SalesmanMySalesApiPayload>,
+            ]);
+            const cloudDs = buildCloudSalesmanDataset({
+              catalog,
+              myStock,
+              mySales,
+              actorUid: currentUser.uid,
+              actorName: currentUser.displayName,
+            });
+            const qtyMap: Record<string, number> = {};
+            for (const item of catalog.items) {
+              qtyMap[item.id] = item.availableQtyInMyWarehouse;
+            }
+            for (const s of myStock.stock) {
+              qtyMap[s.itemId] = s.qtyOnHand;
+            }
+            setCloudStockQtyMap(qtyMap);
+            setDataset(cloudDs);
+            setCloudReadVerified(true);
+            setCloudReadError(null);
+            return;
+          } catch (err) {
+            const msg =
+              err instanceof TrustedClientRequestError
+                ? `${err.code}: ${err.message}`
+                : err instanceof Error
+                  ? err.message
+                  : 'Unable to load Cloud Firestore salesman data.';
+            setCloudReadVerified(false);
+            setCloudReadError(msg);
+            // Keep previously loaded cloud dataset if available; never mix in preview ledger
+            setDataset((prev) => prev ?? buildCloudSalesmanDataset({
+              catalog: {
+                ok: true,
+                salesmanUid: currentUser.uid,
+                warehouse: null,
+                policy: {
+                  maxSalesmanDiscountPct: 5,
+                  gstRegistered: true,
+                  sellerStateCode: '29',
+                  roundOffEnabled: true,
+                },
+                items: [],
+                accounts: [],
+              },
+              myStock: {
+                ok: true,
+                salesmanUid: currentUser.uid,
+                date: today,
+                warehouse: null,
+                stock: [],
+                movements: [],
+              },
+              mySales: {
+                ok: true,
+                salesmanUid: currentUser.uid,
+                totalDocuments: 0,
+                nextCursor: null,
+                documents: [],
+                payments: [],
+              },
+              actorUid: currentUser.uid,
+              actorName: currentUser.displayName,
+            }));
+            return;
           }
         }
+
+        // Trusted posting is explicitly disabled (`live_disabled`) or `/api/health` unreachable
+        setCloudReadVerified(false);
+        setCloudStockQtyMap(null);
+        setCloudReadError(
+          caps
+            ? null
+            : 'Unable to reach Karavali Field backend (/api/health). Check connectivity and retry.',
+        );
       } else {
-        setScopedReadWarning(null);
+        setServerCapabilities(null);
+        setCloudReadVerified(false);
+        setCloudReadError(null);
+        setCloudStockQtyMap(null);
       }
+
       const ds = await repo.loadFullDataset();
       setDataset(ds);
     } finally {
       setLoading(false);
     }
-  }, [authMode, repo]);
+  }, [authMode, repo, today, currentUser.uid, currentUser.displayName]);
 
   useEffect(() => {
     void refreshDataset();
   }, [refreshDataset]);
+
+  const pendingDraftCount = useMemo(
+    () =>
+      offlineDrafts.filter(
+        (d) => d.state === 'local_draft' || d.state === 'awaiting_sync' || d.state === 'failed_retry',
+      ).length,
+    [offlineDrafts],
+  );
+  const rejectedDraftCount = useMemo(
+    () => offlineDrafts.filter((d) => d.state === 'rejected').length,
+    [offlineDrafts],
+  );
+
+  const cloudSyncStatus = useMemo(
+    () =>
+      resolveCloudSyncStatus({
+        authMode,
+        isOnline,
+        firebaseProjectId: firebaseConfig.projectId,
+        capabilities: serverCapabilities,
+        cloudReadVerified,
+        cloudReadError,
+        pendingDraftCount,
+        rejectedDraftCount,
+      }),
+    [
+      authMode,
+      isOnline,
+      serverCapabilities,
+      cloudReadVerified,
+      cloudReadError,
+      pendingDraftCount,
+      rejectedDraftCount,
+    ],
+  );
+
+  const isLiveCloudMode = authMode === 'firebase' && Boolean(serverCapabilities?.trustedPostingCommitEnabled);
+
+  const handleSyncOfflineDrafts = useCallback(async () => {
+    if (!isLiveCloudMode || !isOnline || syncingDrafts || syncDraftsLockRef.current) return;
+    const ownerUid = currentUser.uid;
+    const orgId = currentOrgId;
+    const current = loadOfflineInvoiceDrafts(ownerUid, orgId);
+    const hasPending = current.some((d) => d.state === 'awaiting_sync' || d.state === 'failed_retry');
+    if (!hasPending) return;
+
+    syncDraftsLockRef.current = true;
+    setSyncingDrafts(true);
+    try {
+      const summary = await syncOfflineInvoiceDrafts({
+        drafts: current,
+        expectedOwnerUid: ownerUid,
+        expectedOrganizationId: orgId,
+        getActiveOwnerUid: () => activeOwnerUidRef.current,
+        commitFn: (envelope) => commitTrustedBusinessOperation(envelope),
+        onDraftUpdated: (updated) => {
+          const next = upsertOfflineInvoiceDraft(updated);
+          if (activeOwnerUidRef.current === ownerUid) {
+            setOfflineDrafts(next);
+          }
+        },
+      });
+      if (activeOwnerUidRef.current !== ownerUid) return;
+      if (summary.syncedCount > 0) {
+        await refreshDataset();
+        setBanner({
+          kind: 'ok',
+          text: `Confirmed ${summary.syncedCount} offline GST invoice draft(s) in Cloud Firestore.`,
+        });
+      } else if (summary.rejectedCount > 0) {
+        setBanner({
+          kind: 'err',
+          text: `${summary.rejectedCount} draft(s) were rejected by server validation. Review the Offline Drafts section below.`,
+        });
+      }
+    } finally {
+      syncDraftsLockRef.current = false;
+      setSyncingDrafts(false);
+    }
+  }, [isLiveCloudMode, isOnline, syncingDrafts, currentUser.uid, currentOrgId, refreshDataset]);
+
+  // Auto-sync queued offline drafts when connectivity returns in live cloud mode
+  useEffect(() => {
+    if (isLiveCloudMode && isOnline && cloudReadVerified && pendingDraftCount > 0 && !syncingDrafts) {
+      void handleSyncOfflineDrafts();
+    }
+  }, [isLiveCloudMode, isOnline, cloudReadVerified, pendingDraftCount, syncingDrafts, handleSyncOfflineDrafts]);
 
   useEffect(() => {
     if (datePreset === 'today') {
@@ -272,28 +488,33 @@ export function SalesmanDistributorView({
     [dataset],
   );
 
-  // Live available stock strictly for this salesman's warehouse (NEVER exposes purchaseCostPaise)
-  const salesmanStockRows = useMemo(() => {
-    if (!dataset) return [];
-    const whId = salesmanWarehouse?.id ?? salesmanWarehouseId;
-    return activeItems
-      .filter((item) => item.trackStock)
-      .map((item) => ({
-        item,
-        qty: getItemStockQty(dataset.stockMovements, item.id, whId),
-      }))
-      .filter((row) => row.qty !== 0);
-  }, [dataset, activeItems, salesmanWarehouse, salesmanWarehouseId]);
-
   const stockByItemId = useMemo(() => {
     const map: Record<string, number> = {};
     if (!dataset) return map;
+    if (cloudStockQtyMap) {
+      for (const item of activeItems) {
+        map[item.id] = cloudStockQtyMap[item.id] ?? 0;
+      }
+      return map;
+    }
     const whId = salesmanWarehouse?.id ?? salesmanWarehouseId;
     for (const item of activeItems) {
       map[item.id] = getItemStockQty(dataset.stockMovements, item.id, whId);
     }
     return map;
-  }, [dataset, activeItems, salesmanWarehouse, salesmanWarehouseId]);
+  }, [dataset, activeItems, salesmanWarehouse, salesmanWarehouseId, cloudStockQtyMap]);
+
+  // Live available stock strictly for this salesman's warehouse (NEVER exposes purchaseCostPaise)
+  const salesmanStockRows = useMemo(() => {
+    if (!dataset) return [];
+    return activeItems
+      .filter((item) => item.trackStock)
+      .map((item) => ({
+        item,
+        qty: stockByItemId[item.id] ?? 0,
+      }))
+      .filter((row) => row.qty !== 0);
+  }, [dataset, activeItems, stockByItemId]);
 
   // Strictly scoped to logged-in salesman
   const mySalesDocs = useMemo(() => {
@@ -464,9 +685,13 @@ export function SalesmanDistributorView({
       return;
     }
 
+    if (currentUser.role === 'pending') {
+      setInvoiceError('Your account is awaiting Admin approval and role assignment.');
+      return;
+    }
     const maxDiscPct = dataset.settings.maxSalesmanDiscountPct ?? 15;
     const discCheck = validateSalesmanDiscountLimit({
-      role: currentUser.role,
+      role: currentUser.role === 'admin' ? 'admin' : 'salesman',
       maxSalesmanDiscountPct: maxDiscPct,
       invoiceDiscountPct: invDiscPct,
       invoiceDiscountPaise: totals.invoiceDiscountPaise,
@@ -509,6 +734,136 @@ export function SalesmanDistributorView({
     invoiceLockRef.current = true;
     setSubmittingInvoice(true);
     try {
+      const opKey = invoiceOpKeyRef.current || generateClientId('salinv');
+      invoiceOpKeyRef.current = opKey;
+
+      const cashAcc =
+        dataset.cashBankAccounts.find((a) => a.kind === 'cash' && a.active) ??
+        dataset.cashBankAccounts[0];
+      const upiAcc =
+        dataset.cashBankAccounts.find((a) => a.kind === 'upi' && a.active) ??
+        dataset.cashBankAccounts.find((a) => a.kind === 'bank' && a.active) ??
+        cashAcc;
+
+      // LIVE TRUSTED CLOUD POSTING PATH (never touches PreviewBusinessRepository)
+      if (isLiveCloudMode) {
+        const routeObj = routes.find((r) => r.id === selectedRouteId);
+        const initialPayments: OfflineInvoiceDraftPayment[] = [];
+        if (cashPaise > 0 && cashAcc) {
+          initialPayments.push({
+            mode: 'cash',
+            accountId: cashAcc.id,
+            amountPaise: cashPaise,
+            reference: `CASH-${opKey.slice(-6).toUpperCase()}`,
+            notes: `Field cash collection (${currentUser.displayName})`,
+          });
+        }
+        if (upiPaise > 0 && upiAcc) {
+          initialPayments.push({
+            mode: 'upi',
+            accountId: upiAcc.id,
+            amountPaise: upiPaise,
+            reference: upiRef.trim() || `UPI-${opKey.slice(-6).toUpperCase()}`,
+            notes: `Field UPI collection (${currentUser.displayName})`,
+          });
+        }
+
+        const buildDraftObject = (
+          state: OfflineInvoiceDraft['state'],
+          lastError = '',
+          lastHttpStatus?: number,
+        ): OfflineInvoiceDraft => ({
+          draftId: `draft_${opKey}`,
+          idempotencyKey: opKey,
+          ownerUid: currentUser.uid,
+          organizationId: currentUser.organizationId || 'org_karavali_default',
+          shopId: selectedShop?.id || '',
+          shopName: selectedShop?.shopName || 'Shop',
+          routeId: routeObj?.id,
+          routeName: routeObj?.name,
+          warehouseId: salesmanWarehouse.id,
+          docDate: today,
+          invoiceDiscountPct: invDiscPct,
+          notes: invoiceNotes.trim(),
+          lines: parsedLines.map((pl) => ({
+            itemId: pl.item.id,
+            itemName: pl.item.name,
+            sku: pl.item.sku,
+            unit: pl.item.unit,
+            qty: pl.qty,
+            unitPricePaise: pl.unitPricePaise,
+            discountPct: pl.discountPct,
+          })),
+          initialPayments,
+          estimatedGrandTotalPaise: totals.grandTotalPaise,
+          state,
+          retryCount: state === 'failed_retry' ? 1 : 0,
+          lastError,
+          lastHttpStatus,
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        });
+
+        // Offline: save explicit local draft (awaiting sync), NEVER deduct cloud stock locally
+        if (!isOnline) {
+          setOfflineDrafts(upsertOfflineInvoiceDraft(buildDraftObject('awaiting_sync')));
+          setInvoiceModalOpen(false);
+          invoiceOpKeyRef.current = null;
+          setBanner({
+            kind: 'ok',
+            text: `Saved offline invoice draft for ${selectedShop?.shopName || 'shop'} (Awaiting Sync). Authoritative cloud stock will update only after server confirmation.`,
+          });
+          return;
+        }
+
+        try {
+          const committed = await commitTrustedBusinessOperation({
+            operation: 'sales_invoice',
+            idempotencyKey: opKey,
+            payload: {
+              shopId: selectedShop?.id,
+              routeId: routeObj?.id,
+              warehouseId: salesmanWarehouse.id,
+              docDate: today,
+              invoiceDiscountPct: invDiscPct,
+              notes: invoiceNotes.trim(),
+              lines: parsedLines.map((pl) => ({
+                itemId: pl.item.id,
+                qty: pl.qty,
+                discountPct: pl.discountPct,
+              })),
+              initialPayments,
+            },
+          });
+
+          await refreshDataset();
+          setPartialRecovery(null);
+          setInvoiceModalOpen(false);
+          invoiceOpKeyRef.current = null;
+          setBanner({
+            kind: 'ok',
+            text: `Cloud Invoice ${committed.docNumber} synced (${formatPaiseINR(committed.authoritativeGrandTotalPaise ?? totals.grandTotalPaise)}).${committed.idempotentReplay ? ' (Idempotent replay — zero duplicate.)' : ' Salesman van stock updated atomically.'}`,
+          });
+          return;
+        } catch (cloudErr) {
+          const status = cloudErr instanceof TrustedClientRequestError ? cloudErr.status : undefined;
+          const msg = cloudErr instanceof Error ? cloudErr.message : 'Network error during cloud sync.';
+          if (!isPermanentDraftRejection(status)) {
+            setOfflineDrafts(upsertOfflineInvoiceDraft(buildDraftObject('failed_retry', msg, status)));
+            setInvoiceModalOpen(false);
+            invoiceOpKeyRef.current = null;
+            setBanner({
+              kind: 'err',
+              text: `Cloud commit interrupted (${msg}). Saved safely as an Offline Draft with the same idempotency key — retry when back online with zero duplicate risk.`,
+            });
+            return;
+          }
+          setInvoiceError(msg);
+          return;
+        }
+      }
+
+      // PREVIEW / LOCAL REFERENCE PATH (only when Preview mode or server live_disabled)
       let party: Party | undefined = linkedParty;
       if (!party && selectedShop) {
         const now = Date.now();
@@ -539,9 +894,6 @@ export function SalesmanDistributorView({
         await repo.saveParty(party, currentUser.uid);
       }
       if (!party) throw new Error('Customer party could not be resolved.');
-
-      const opKey = invoiceOpKeyRef.current || generateClientId('salinv');
-      invoiceOpKeyRef.current = opKey;
 
       const now = Date.now();
       const routeObj = routes.find((r) => r.id === selectedRouteId);
@@ -604,14 +956,6 @@ export function SalesmanDistributorView({
         actorName: currentUser.displayName,
         nowMs: now,
       });
-
-      const cashAcc =
-        dataset.cashBankAccounts.find((a) => a.kind === 'cash' && a.active) ??
-        dataset.cashBankAccounts[0];
-      const upiAcc =
-        dataset.cashBankAccounts.find((a) => a.kind === 'upi' && a.active) ??
-        dataset.cashBankAccounts.find((a) => a.kind === 'bank' && a.active) ??
-        cashAcc;
 
       const postedDocNumber = posted.docNumber || invoiceDraft.docNumber;
 
@@ -702,7 +1046,7 @@ export function SalesmanDistributorView({
       if (latestDoc) setPrintDoc(latestDoc);
       setBanner({
         kind: 'ok',
-        text: `Invoice ${postedDocNumber} posted (${formatPaiseINR(totals.grandTotalPaise)}). Salesman stock updated atomically.`,
+        text: `Preview Invoice ${postedDocNumber} saved locally (${formatPaiseINR(totals.grandTotalPaise)}).`,
       });
     } catch (err) {
       setInvoiceError(err instanceof Error ? err.message : 'Failed to post sales invoice.');
@@ -740,24 +1084,40 @@ export function SalesmanDistributorView({
 
     setSubmittingUnsold(true);
     try {
-      await repo.postStockTransfer({
-        transferPairId: generateClientId('trf'),
-        item,
-        fromWarehouse: salesWh,
-        toWarehouse: mainWh,
-        qty,
-        movementDate: today,
-        reason: `Unsold stock return by ${currentUser.displayName}${unsoldNotes.trim() ? `: ${unsoldNotes.trim()}` : ''}`,
-        allowNegativeStock: false,
-        idempotencyKey: generateClientId('unsoldret'),
-        actorUid: currentUser.uid,
-      });
+      const unsoldIdemKey = generateClientId('unsoldret');
+      const reasonText = `Unsold stock return by ${currentUser.displayName}${unsoldNotes.trim() ? `: ${unsoldNotes.trim()}` : ''}`;
+      if (isLiveCloudMode) {
+        await commitTrustedBusinessOperation({
+          operation: 'unsold_stock_return',
+          idempotencyKey: unsoldIdemKey,
+          payload: {
+            itemId: item.id,
+            qty,
+            fromWarehouseId: salesWh.id,
+            movementDate: today,
+            reason: reasonText,
+          },
+        });
+      } else {
+        await repo.postStockTransfer({
+          transferPairId: generateClientId('trf'),
+          item,
+          fromWarehouse: salesWh,
+          toWarehouse: mainWh,
+          qty,
+          movementDate: today,
+          reason: reasonText,
+          allowNegativeStock: false,
+          idempotencyKey: unsoldIdemKey,
+          actorUid: currentUser.uid,
+        });
+      }
       setUnsoldQty('');
       setUnsoldNotes('');
       await refreshDataset();
       setBanner({
         kind: 'ok',
-        text: `Returned ${qty} ${item.unit} of ${item.name} to ${mainWh.name} (physical custody transfer — not a credit note).`,
+        text: `Returned ${qty} ${item.unit} of ${item.name} to ${mainWh?.name || 'Main Warehouse'} (physical custody transfer — not a credit note).`,
       });
     } catch (err) {
       setBanner({
@@ -891,28 +1251,53 @@ export function SalesmanDistributorView({
 
     setSubmittingReturn(true);
     try {
-      const posted = await repo.postCreditNote({
-        creditNoteDraft,
-        settings: dataset.settings,
-        warehouse: targetWarehouse,
-        quarantineWarehouse: quarantineWh,
-        priorReturnedQtyByItem: priorReturnedByItem,
-        itemFallbackCosts,
-        idempotencyKey: generateClientId('cnpost'),
-        actorUid: currentUser.uid,
-        actorName: currentUser.displayName,
-        nowMs: now,
-      });
-      setReturnQtyMap({});
-      setReturnReason('');
-      await refreshDataset();
-      const updatedDs = await repo.loadFullDataset();
-      const latestCn = updatedDs.salesDocs.find((d) => d.id === posted.docId) || null;
-      if (latestCn) setPrintDoc(latestCn);
-      setBanner({
-        kind: 'ok',
-        text: `Credit Note ${posted.docNumber || posted.docId} posted (${returnCondition}).`,
-      });
+      const cnIdemKey = generateClientId('cnpost');
+      if (isLiveCloudMode) {
+        const posted = await commitTrustedBusinessOperation({
+          operation: 'credit_note',
+          idempotencyKey: cnIdemKey,
+          payload: {
+            originalInvoiceId: selectedReturnInvoice.id,
+            returnCondition,
+            returnReason: returnReason.trim(),
+            restockOnReturn: returnCondition === 'saleable',
+            lines: rawReturnLines.map((rl) => ({
+              itemId: rl.itemId,
+              qty: rl.qty,
+            })),
+          },
+        });
+        setReturnQtyMap({});
+        setReturnReason('');
+        await refreshDataset();
+        setBanner({
+          kind: 'ok',
+          text: `Cloud Credit Note ${posted.docNumber || posted.docId} synced (${returnCondition}).`,
+        });
+      } else {
+        const posted = await repo.postCreditNote({
+          creditNoteDraft,
+          settings: dataset.settings,
+          warehouse: targetWarehouse,
+          quarantineWarehouse: quarantineWh,
+          priorReturnedQtyByItem: priorReturnedByItem,
+          itemFallbackCosts,
+          idempotencyKey: cnIdemKey,
+          actorUid: currentUser.uid,
+          actorName: currentUser.displayName,
+          nowMs: now,
+        });
+        setReturnQtyMap({});
+        setReturnReason('');
+        await refreshDataset();
+        const updatedDs = await repo.loadFullDataset();
+        const latestCn = updatedDs.salesDocs.find((d) => d.id === posted.docId) || null;
+        if (latestCn) setPrintDoc(latestCn);
+        setBanner({
+          kind: 'ok',
+          text: `Credit Note ${posted.docNumber || posted.docId} posted (${returnCondition}).`,
+        });
+      }
     } catch (err) {
       setBanner({
         kind: 'err',
@@ -984,13 +1369,138 @@ export function SalesmanDistributorView({
 
   return (
     <div className="mx-auto max-w-5xl w-full p-4 sm:p-6 space-y-4">
-      {authMode === 'firebase' && (
-        <div className="rounded-xl border border-warn/40 bg-warn-soft px-4 py-3 text-xs text-warn flex items-start gap-2.5">
-          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+      {/* Real-Time Cloud Sync Status Banner — reflects live backend /api/health, connectivity, and read verification */}
+      <div
+        data-testid="salesman-cloud-sync-status"
+        data-sync-kind={cloudSyncStatus.kind}
+        className={`rounded-xl border px-4 py-3 text-xs flex items-start justify-between gap-3 ${
+          cloudSyncStatus.tone === 'ok'
+            ? 'border-ok/30 bg-ok-soft text-ok'
+            : cloudSyncStatus.tone === 'warn'
+              ? 'border-warn/40 bg-warn-soft text-warn'
+              : cloudSyncStatus.tone === 'danger'
+                ? 'border-danger/40 bg-danger-soft text-danger'
+                : 'border-line bg-surface-muted text-ink-muted'
+        }`}
+      >
+        <div className="flex items-start gap-2.5">
+          {cloudSyncStatus.tone === 'ok' ? (
+            <Cloud className="h-4 w-4 shrink-0 mt-0.5" />
+          ) : cloudSyncStatus.kind === 'cloud_offline_draft_mode' ? (
+            <CloudOff className="h-4 w-4 shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+          )}
           <div>
-            <strong>Cloud Sync Notice:</strong> Salesman mobile GST billing &amp; stock allocation sync to
-            Cloud Firestore is paused until trusted server-side posting is deployed. Local preview ledger is
-            shown below for testing; Admin cost fields are never displayed.
+            <strong>{cloudSyncStatus.title}:</strong> {cloudSyncStatus.detail}
+          </div>
+        </div>
+        {authMode === 'firebase' && (
+          <button
+            type="button"
+            onClick={() => void refreshDataset()}
+            className="shrink-0 rounded-lg border border-current/25 px-2.5 py-1 text-[11px] font-semibold hover:bg-black/5 inline-flex items-center gap-1"
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>Refresh</span>
+          </button>
+        )}
+      </div>
+
+      {/* Explicit Offline Invoice Draft Queue (6-state lifecycle: local_draft, awaiting_sync, syncing, synced, rejected, failed_retry) */}
+      {offlineDrafts.length > 0 && (
+        <div
+          data-testid="salesman-offline-drafts-panel"
+          className="rounded-xl border border-line bg-surface p-4 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold text-ink">
+                Offline GST Invoice Drafts ({offlineDrafts.length})
+              </div>
+              <p className="text-[11px] text-ink-muted">
+                Drafts are never counted as officially posted invoices and never deduct cloud stock until server-confirmed.
+              </p>
+            </div>
+            {isLiveCloudMode && isOnline && pendingDraftCount > 0 && (
+              <button
+                type="button"
+                disabled={syncingDrafts}
+                onClick={() => void handleSyncOfflineDrafts()}
+                className="min-h-[34px] px-3 rounded-lg bg-brand text-white text-xs font-semibold hover:bg-brand-hover disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingDrafts ? 'animate-spin' : ''}`} />
+                <span>{syncingDrafts ? 'Synchronising…' : 'Sync Pending Drafts'}</span>
+              </button>
+            )}
+          </div>
+          <div className="divide-y divide-line border border-line rounded-lg overflow-hidden">
+            {offlineDrafts.map((draft) => (
+              <div
+                key={draft.draftId}
+                className="px-3 py-2.5 bg-canvas flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-semibold text-ink truncate">
+                    {draft.shopName} · {draft.lines.length} item(s) · Est. {formatPaiseINR(draft.estimatedGrandTotalPaise)}
+                  </div>
+                  <div className="text-[11px] text-ink-muted font-mono">
+                    {draft.serverDocNumber ? `Confirmed: ${draft.serverDocNumber}` : `Key: ${draft.idempotencyKey}`}
+                    {draft.lastError ? ` · ${draft.lastError}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                      draft.state === 'synced'
+                        ? 'bg-ok-soft text-ok'
+                        : draft.state === 'rejected'
+                          ? 'bg-danger-soft text-danger'
+                          : draft.state === 'failed_retry'
+                            ? 'bg-warn-soft text-warn'
+                            : 'bg-surface-muted text-ink-muted'
+                    }`}
+                  >
+                    {formatOfflineDraftStateLabel(draft.state)}
+                  </span>
+                  {(draft.state === 'failed_retry' || draft.state === 'awaiting_sync') && isLiveCloudMode && isOnline && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOfflineDrafts(
+                          updateOfflineInvoiceDraftState(
+                            draft.draftId,
+                            currentUser.uid,
+                            {
+                              state: 'awaiting_sync',
+                              lastError: '',
+                            },
+                            currentOrgId,
+                          ),
+                        );
+                        void handleSyncOfflineDrafts();
+                      }}
+                      className="rounded-md border border-line bg-surface px-2 py-1 text-[11px] font-semibold text-ink hover:bg-surface-muted"
+                    >
+                      Retry
+                    </button>
+                  )}
+                  {(draft.state === 'synced' || draft.state === 'rejected' || draft.state === 'local_draft') && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOfflineDrafts(
+                          removeOfflineInvoiceDraft(draft.draftId, currentUser.uid, currentOrgId),
+                        )
+                      }
+                      className="rounded-md border border-line bg-surface px-2 py-1 text-[11px] text-ink-muted hover:text-danger"
+                    >
+                      Dismiss
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -1898,9 +2408,9 @@ export function SalesmanDistributorView({
                 </div>
               )}
 
-              {scopedReadWarning && (
+              {cloudReadError && (
                 <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900 font-medium">
-                  {scopedReadWarning}
+                  {cloudReadError}
                 </div>
               )}
 

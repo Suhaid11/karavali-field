@@ -12,6 +12,10 @@
 
 import type { NextFunction, Request, Response } from 'express';
 
+import {
+  DEFAULT_ORGANIZATION_ID,
+  resolveAuthoritativeOrganizationId,
+} from '../utils/organization.ts';
 import type { ServerDataReader } from './firebaseAdmin.ts';
 
 export type KaravaliRole = 'admin' | 'salesman';
@@ -19,11 +23,17 @@ export type KaravaliRole = 'admin' | 'salesman';
 export interface VerifiedFirebaseToken {
   uid: string;
   email?: string;
+  email_verified?: boolean;
   name?: string;
+  picture?: string;
   role?: string;
+  organizationId?: string;
   disabled?: boolean;
   auth_time?: number;
   exp?: number;
+  firebase?: {
+    sign_in_provider?: string;
+  };
 }
 
 export interface TokenVerifier {
@@ -36,6 +46,7 @@ export interface KaravaliActor {
   displayName: string;
   role: KaravaliRole;
   active: true;
+  organizationId: string;
   assignedRouteIds?: string[];
 }
 
@@ -53,6 +64,8 @@ interface StoredUserRecord {
   role?: string;
   active?: boolean;
   status?: string;
+  accountStatus?: string;
+  organizationId?: string;
   assignedRouteIds?: string[];
 }
 
@@ -67,6 +80,8 @@ export interface AuthErrorShape {
     | 'AUTH_USER_DISABLED'
     | 'USER_NOT_FOUND'
     | 'USER_INACTIVE_OR_PENDING'
+    | 'ADMIN_INACTIVE'
+    | 'ORGANIZATION_MISMATCH'
     | 'ROLE_CONFLICT'
     | 'ROLE_FORBIDDEN';
   message: string;
@@ -174,18 +189,32 @@ export async function resolveKaravaliActor(
     };
   }
 
-  const isPendingStatus =
-    userDoc.status === 'pending' ||
-    userDoc.status === 'disabled' ||
-    userDoc.status === 'suspended' ||
+  const accountStatusRaw =
+    typeof userDoc.accountStatus === 'string' ? userDoc.accountStatus.trim().toLowerCase() : undefined;
+  const statusRaw =
+    typeof userDoc.status === 'string' ? userDoc.status.trim().toLowerCase() : undefined;
+  const isBlockedLifecycleStatus =
+    statusRaw === 'pending' ||
+    statusRaw === 'pending_approval' ||
+    statusRaw === 'disabled' ||
+    statusRaw === 'suspended' ||
+    statusRaw === 'rejected' ||
+    accountStatusRaw === 'pending_approval' ||
+    accountStatusRaw === 'suspended' ||
+    accountStatusRaw === 'rejected' ||
     userRoleRaw === 'pending';
-  if (userDoc.active !== true || isPendingStatus) {
+  if (userDoc.active !== true || isBlockedLifecycleStatus) {
     return {
       ok: false,
       error: {
         status: 403,
         code: 'USER_INACTIVE_OR_PENDING',
-        message: 'Account is inactive or pending admin approval.',
+        message:
+          accountStatusRaw === 'rejected'
+            ? 'Account request was rejected by an organisation Admin.'
+            : accountStatusRaw === 'suspended'
+              ? 'Account has been suspended by an organisation Admin.'
+              : 'Account is inactive or pending admin approval.',
       },
     };
   }
@@ -203,7 +232,7 @@ export async function resolveKaravaliActor(
   }
 
   // Strict authoritative role resolution (NO OR bypasses):
-  // - Admin requires: users/{uid}.role == 'admin' AND admins/{uid} exists AND token claim role == 'admin'.
+  // - Admin requires: users/{uid}.role == 'admin' AND active admins/{uid} AND token claim role == 'admin'.
   // - Salesman requires: users/{uid}.role == 'salesman' AND NO admins/{uid} AND token claim is absent or 'salesman'.
   let resolvedRole: KaravaliRole;
   if (userRoleRaw === 'admin') {
@@ -214,6 +243,16 @@ export async function resolveKaravaliActor(
           status: 403,
           code: 'ROLE_CONFLICT',
           message: 'Admin access requires matching admin claim, active admin profile, and admins directory record.',
+        },
+      };
+    }
+    if (adminDoc?.active === false) {
+      return {
+        ok: false,
+        error: {
+          status: 403,
+          code: 'ADMIN_INACTIVE',
+          message: 'Admin directory record is inactive. Ask an active Admin to re-provision this account.',
         },
       };
     }
@@ -241,6 +280,23 @@ export async function resolveKaravaliActor(
     };
   }
 
+  const orgResolution = resolveAuthoritativeOrganizationId({
+    userDocOrgId: userDoc.organizationId,
+    adminDocOrgId: adminDoc?.organizationId,
+    tokenClaimOrgId: decoded.organizationId,
+    fallbackOrgId: DEFAULT_ORGANIZATION_ID,
+  });
+  if (!orgResolution.ok) {
+    return {
+      ok: false,
+      error: {
+        status: 403,
+        code: 'ORGANIZATION_MISMATCH',
+        message: orgResolution.message,
+      },
+    };
+  }
+
   return {
     ok: true,
     actor: {
@@ -249,6 +305,7 @@ export async function resolveKaravaliActor(
       displayName: String(userDoc.name || userDoc.displayName || decoded.name || uid).trim(),
       role: resolvedRole,
       active: true,
+      organizationId: orgResolution.organizationId,
       assignedRouteIds: Array.isArray(userDoc.assignedRouteIds)
         ? userDoc.assignedRouteIds.filter((r): r is string => typeof r === 'string')
         : undefined,

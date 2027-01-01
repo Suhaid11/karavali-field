@@ -1,5 +1,7 @@
 export type UserRole = 'admin' | 'salesman';
-export type ShopStatus = 'approved' | 'pending_approval' | 'rejected';
+export type UserProfileRole = UserRole | 'pending';
+export type UserAccountStatus = 'pending_approval' | 'active' | 'suspended' | 'rejected';
+export type ShopStatus = 'active' | 'inactive' | 'approved' | 'pending_approval' | 'rejected';
 export type AddressStatus = 'resolved' | 'pending_geocode' | 'manual';
 export type LanguageCode = 'en' | 'kn' | 'hi';
 export type AuthMode = 'firebase' | 'preview';
@@ -9,8 +11,14 @@ export interface AppUser {
   email: string;
   displayName: string;
   phone: string;
-  role: UserRole;
+  role: UserProfileRole;
   active: boolean;
+  accountStatus?: UserAccountStatus;
+  organizationId?: string;
+  assignedWarehouseId?: string;
+  approvedByUid?: string;
+  rejectionReason?: string;
+  photoUrl?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -18,6 +26,7 @@ export interface AppUser {
 export interface Shop {
   id: string;
   clientId: string;
+  organizationId?: string;
   shopName: string;
   ownerName: string;
   phone: string;
@@ -65,8 +74,11 @@ export type VisitFlagReason =
 
 export interface RoutePlan {
   id: string;
+  organizationId?: string;
   name: string;
   salesmanUid: string;
+  /** Optional multi-salesman assignments for shared routes (must include salesmanUid when set) */
+  salesmanUids?: string[];
   salesmanName: string;
   shopIds: string[];
   /** 0 = Sun, 1 = Mon, ... 6 = Sat */
@@ -92,6 +104,7 @@ export interface RouteDraft {
 
 export interface VisitRecord {
   id: string;
+  organizationId?: string;
   routeId: string;
   routeName: string;
   routeDate: string;
@@ -126,6 +139,7 @@ export interface VisitRecord {
 }
 
 export interface ActiveVisitLock {
+  organizationId?: string;
   salesmanUid: string;
   visitId: string;
   routeId: string;
@@ -169,6 +183,7 @@ export interface FieldChangeEntry {
 
 export interface ShopChangeLog {
   id: string;
+  organizationId?: string;
   shopId: string;
   shopName: string;
   changedByUid: string;
@@ -180,6 +195,7 @@ export interface ShopChangeLog {
 
 export interface SaleEntry {
   id: string;
+  organizationId?: string;
   visitId: string;
   routeId: string;
   routeName: string;
@@ -213,6 +229,7 @@ export interface SaleEntryDraft {
 
 export interface SaleChangeLog {
   id: string;
+  organizationId?: string;
   saleId: string;
   visitId: string;
   shopId: string;

@@ -11,6 +11,7 @@ import {
   setDoc,
   startAfter,
   updateDoc,
+  where,
   type Firestore,
 } from 'firebase/firestore';
 import type { BusinessDataset } from '../data/sampleBusinessData';
@@ -59,6 +60,8 @@ export type BusinessLoadErrorCode =
   | 'emulator_unavailable'
   | 'emulator_empty'
   | 'permission_denied'
+  | 'auth_expired'
+  | 'missing_index'
   | 'unknown';
 
 export class BusinessLoadError extends Error {
@@ -86,7 +89,21 @@ export function classifyFirestoreLoadError(
   if (code === 'permission-denied' || combined.includes('permission_denied') || combined.includes('permission-denied') || combined.includes('missing or insufficient permissions')) {
     return new BusinessLoadError(
       'permission_denied',
-      `Permission denied reading ${env.mode} (${env.projectId}). No fallback to Preview data was performed.`,
+      `Permission denied reading ${env.mode} (${env.projectId}). Verify custom role claim, active admins/{uid}, users/{uid}, and organisation ID. No fallback to Preview data was performed.`,
+      { cause: err },
+    );
+  }
+  if (code === 'unauthenticated' || combined.includes('token expired') || combined.includes('unauthenticated')) {
+    return new BusinessLoadError(
+      'auth_expired',
+      `Authentication session expired while reading ${env.mode} (${env.projectId}). Click Refresh Permissions or sign in again.`,
+      { cause: err },
+    );
+  }
+  if (code === 'failed-precondition' && (combined.includes('index') || combined.includes('requires an index'))) {
+    return new BusinessLoadError(
+      'missing_index',
+      `Firestore composite index required for ${env.mode} (${env.projectId}). Deploy firestore.indexes.json.`,
       { cause: err },
     );
   }
@@ -104,7 +121,7 @@ export function classifyFirestoreLoadError(
   ) {
     return new BusinessLoadError(
       'emulator_unavailable',
-      `Firestore Emulator unreachable at ${env.emulatorHost ?? '127.0.0.1:8080'} (${env.projectId}). Start the local Emulator (JDK 25+) or switch to Preview data (local).`,
+      `Firestore unreachable at ${env.emulatorHost ?? env.projectId} (${env.mode}). No silent fallback to Preview data was performed.`,
       { cause: err },
     );
   }
@@ -237,11 +254,13 @@ export function assertEmulatorCommitAllowed(
  */
 export class FirestoreBusinessRepository implements BusinessRepository {
   readonly env: BusinessEnvInfo;
+  readonly organizationId: string;
   private readonly firestore: Firestore;
 
-  constructor(firestore: Firestore, env: BusinessEnvInfo) {
+  constructor(firestore: Firestore, env: BusinessEnvInfo, organizationId = 'org_karavali_default') {
     this.firestore = firestore;
     this.env = env;
+    this.organizationId = organizationId.trim() || 'org_karavali_default';
   }
 
   private static stripUndefinedForFirestore(value: unknown): unknown {
@@ -284,6 +303,10 @@ export class FirestoreBusinessRepository implements BusinessRepository {
                     : '';
               fsTx.set(doc(this.firestore, colName, id), {
                 ...rec,
+                organizationId:
+                  typeof rec.organizationId === 'string' && rec.organizationId.trim()
+                    ? rec.organizationId.trim()
+                    : this.organizationId,
                 schemaVersion: BUSINESS_SCHEMA_VERSION,
                 ...(actorUid && !rec.createdByUid ? { createdByUid: actorUid } : {}),
                 ...(actorUid && !rec.updatedByUid ? { updatedByUid: actorUid } : {}),
@@ -313,8 +336,19 @@ export class FirestoreBusinessRepository implements BusinessRepository {
     const safeSize = Math.max(1, Math.min(pageSize, 100));
     const colRef = collection(this.firestore, colName);
     const q = cursor
-      ? query(colRef, orderBy(documentId()), startAfter(cursor), limit(safeSize + 1))
-      : query(colRef, orderBy(documentId()), limit(safeSize + 1));
+      ? query(
+          colRef,
+          where('organizationId', '==', this.organizationId),
+          orderBy(documentId()),
+          startAfter(cursor),
+          limit(safeSize + 1),
+        )
+      : query(
+          colRef,
+          where('organizationId', '==', this.organizationId),
+          orderBy(documentId()),
+          limit(safeSize + 1),
+        );
     const snap = await getDocsFromServer(q);
     const hasMore = snap.docs.length > safeSize;
     const slice = hasMore ? snap.docs.slice(0, safeSize) : snap.docs;
@@ -421,9 +455,15 @@ export class FirestoreBusinessRepository implements BusinessRepository {
     actorUid: string,
   ): Promise<void> {
     const ref = doc(this.firestore, colName, record.id);
+    const recWithOrg = record as T & { organizationId?: string };
+    const orgId =
+      typeof recWithOrg.organizationId === 'string' && recWithOrg.organizationId.trim()
+        ? recWithOrg.organizationId.trim()
+        : this.organizationId;
     if (isCreate) {
       await setDoc(ref, {
         ...record,
+        organizationId: orgId,
         schemaVersion: BUSINESS_SCHEMA_VERSION,
         createdByUid: actorUid,
         updatedByUid: actorUid,
@@ -433,6 +473,7 @@ export class FirestoreBusinessRepository implements BusinessRepository {
     } else {
       await updateDoc(ref, {
         ...record,
+        organizationId: orgId,
         schemaVersion: BUSINESS_SCHEMA_VERSION,
         updatedByUid: actorUid,
         updatedAt: serverTimestamp(),

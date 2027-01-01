@@ -262,11 +262,41 @@ export function evaluateVisitGpsFlag(
 }
 
 /**
+ * Returns deduplicated sorted salesman UIDs assigned to a route, supporting both
+ * single-salesman (`salesmanUid`) and multi-salesman (`salesmanUids`) routes.
+ */
+export function getRouteAssignedSalesmanUids(
+  route: Pick<RoutePlan, 'salesmanUid' | 'salesmanUids'>,
+): string[] {
+  const uids = new Set<string>();
+  if (route.salesmanUid && route.salesmanUid.trim()) {
+    uids.add(route.salesmanUid.trim());
+  }
+  if (Array.isArray(route.salesmanUids)) {
+    for (const u of route.salesmanUids) {
+      if (typeof u === 'string' && u.trim()) {
+        uids.add(u.trim());
+      }
+    }
+  }
+  return Array.from(uids).sort();
+}
+
+export function isSalesmanAssignedToRoute(
+  route: Pick<RoutePlan, 'salesmanUid' | 'salesmanUids'>,
+  uid: string,
+): boolean {
+  if (!uid) return false;
+  if (route.salesmanUid === uid) return true;
+  return Array.isArray(route.salesmanUids) && route.salesmanUids.includes(uid);
+}
+
+/**
  * Computes deduplicated sorted assignedSalesmanUids for every shop referenced by routes
  * (plus any explicitly passed shopIds, which get [] if no longer on any route).
  */
 export function computeAssignedSalesmanUidsByShop(
-  routes: Pick<RoutePlan, 'salesmanUid' | 'shopIds'>[],
+  routes: Pick<RoutePlan, 'salesmanUid' | 'salesmanUids' | 'shopIds'>[],
   extraShopIds: string[] = [],
 ): Record<string, string[]> {
   const map = new Map<string, Set<string>>();
@@ -274,7 +304,8 @@ export function computeAssignedSalesmanUidsByShop(
     if (id && !map.has(id)) map.set(id, new Set());
   }
   for (const route of routes) {
-    if (!route.salesmanUid) continue;
+    const assignedUids = getRouteAssignedSalesmanUids(route);
+    if (assignedUids.length === 0) continue;
     for (const shopId of route.shopIds) {
       if (!shopId) continue;
       let set = map.get(shopId);
@@ -282,7 +313,9 @@ export function computeAssignedSalesmanUidsByShop(
         set = new Set();
         map.set(shopId, set);
       }
-      set.add(route.salesmanUid);
+      for (const uid of assignedUids) {
+        set.add(uid);
+      }
     }
   }
   const out: Record<string, string[]> = {};

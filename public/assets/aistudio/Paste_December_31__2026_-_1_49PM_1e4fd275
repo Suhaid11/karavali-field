@@ -1,0 +1,1283 @@
+## **1. What I found: there are probably multiple problems**
+
+I would not solve this by simply changing Firestore rules to allow every user to read everything. That might make the data appear, but it could expose sales, stock valuations, purchase costs and financial records to the wrong people.
+
+Based on the previous Karavali Field reports and Firebase documentation, I would investigate these problems in this order.
+
+### **Problem A — The two phones may be connected to different Firebase projects**
+
+Check this first
+
+Your project history contains two different Firebase project IDs:
+
+| Firebase project       | Previous use                                                      |
+| ---------------------- | ----------------------------------------------------------------- |
+| `karavali-feild`       | Earlier production project                                        |
+| `karavali-feild-route` | New Firebase configuration supplied for the published application |
+| `demo-karavali-feild`  | Local Emulator and automated tests                                |
+
+Your newer Firebase configuration points to `karavali-feild-route`, whereas the earlier application was reported to use `karavali-feild`.
+
+Firebase treats these as separate projects. Their Firestore databases, Authentication users and security rules are not automatically shared.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+1
+
+
+
+Consider this example:
+
+- Your phone has been using the old project and has the existing shop records.
+- You have published a new application connected to `karavali-feild-route`.
+- Another Admin opens the new application.
+- Authentication works, but the new project's Firestore database does not contain the old project's shop records.
+
+The application opens, but the data appears missing.
+
+There is another possibility: your first phone might be displaying locally cached or Preview-mode data rather than data actually stored in Firestore.
+
+**What needs to be verified:** Both phones must show exactly the same runtime Firebase `projectId`. The Firestore project containing the actual business data must also be that same project.
+
+If your data is in `karavali-feild`, changing the browser configuration to `karavali-feild-route` does not move that data.
+
+Do not migrate anything yet. First identify which project contains your actual shops, routes, products, invoices and users.
+
+### **Problem B — Giving someone the Admin position does not necessarily give them Admin access**
+
+This is particularly important in your existing implementation.
+
+According to your Phase 5.7 report, Admin access requires three things:
+
+1. Firebase Authentication custom claim: `role: 'admin'`.
+2. An active `admins/{uid}` record.
+3. An active `users/{uid}` directory record.
+
+All three must refer to the same authenticated UID.
+
+Simply changing a user's role in an application interface or changing `users/{uid}.role` does not automatically grant the other two permissions.
+
+Firebase's official documentation explains that custom claims are assigned through the Admin SDK. Changes reach an existing client session after reauthentication, token refresh or a forced refresh using `getIdToken(true)`.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+1
+
+
+
+For example, the intended records should be conceptually consistent:
+
+**Firebase Authentication**
+
+Second administrator's actual Firebase UID
+
+`USER_UID_2`
+
+**Firestore:&#x20;**`users/USER_UID_2`
+
+```json
+{
+  "role": "admin",
+  "active": true,
+  "organizationId": "YOUR_ORGANIZATION_ID"
+}
+```
+
+**Firestore:&#x20;**`admins/USER_UID_2`
+
+```json
+{
+  "active": true,
+  "organizationId": "YOUR_ORGANIZATION_ID"
+}
+```
+
+**Firebase Auth custom claims**
+
+```json
+{
+  "role": "admin"
+}
+```
+
+Illustrative schema. The coding agent must preserve the exact fields and conventions used by your current implementation.
+
+Also, the same email address in two Firebase projects does not guarantee that the user has the same UID, claims or profile records in both projects.
+
+### **Problem C — Your application may be restricting data to whoever created it**
+
+This is probably the biggest architectural issue if your goal is a shared distributor business system.
+
+Imagine you create a shop:
+
+```json
+{
+  "shopName": "ABC Stores",
+  "createdByUid": "admin_uid_1"
+}
+```
+
+If the application or Firestore rules use `createdByUid` as the read-access boundary, another Admin will not see that shop.
+
+That is appropriate for a genuinely personal document system. It is inappropriate for a shared distributor operation.
+
+Firebase explicitly distinguishes owner-only security from collaborative access. Owner-only access is not suitable when several authorised users need to work on the same records.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+1
+
+
+
+For Karavali Field, the intended logic should be:
+
+**Admin A and Admin B belong to the same organisation. Both must see the organisation's shared business data, regardless of which Admin created it.**
+
+`createdByUid` should record who created the document. It should not decide which Admin can see it.
+
+I recommend an organisation-based data model.
+
+## **Karavali Field organisation**
+
+**One distributor organisation**
+
+One shared organisation ID
+
+**Admin A**
+
+Full organisation access
+
+**Admin B**
+
+Full organisation access
+
+**Salesman A**
+
+Assigned routes and own van operations
+
+**Salesman B**
+
+Assigned routes and own van operations
+
+**Shared organisation records**
+
+Shops · Routes · Products · Customers · Suppliers · Warehouses · Business settings
+
+**Restricted operational records**
+
+Salesman-specific stock · Sales records · Collections · Individual route assignments
+
+Every shared record should have an `organizationId`.
+
+The Admin query should retrieve data belonging to that organisation, not merely records created by the currently signed-in Admin.
+
+An Admin must be able to view records created by another Admin or Salesman within the same organisation.
+
+Salesmen should have the appropriate restricted views, without access to purchase costs, company-wide accounting ledgers or another Salesman's private stock.
+
+Firestore queries must also satisfy the security rules. This is important because **Firestore Security Rules are not filters**: when a query might return even one document that the user cannot access, Firestore rejects the entire query rather than filtering that document out.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+2
+
+
+
+## **2. How shop creation should work**
+
+Your requirement is that shops should not require Admin approval.
+
+I recommend removing the approval workflow rather than simply making the approval button automatically approve everything.
+
+Recommended workflow
+
+**Salesman or Admin adds a shop**
+
+**New shop created**
+
+Name · GPS · Route · Contact details (optional)
+
+**Automatic validation**
+
+- Check organisation membership.
+- Check the assigned route.
+- Validate GPS coordinates.
+- Check for possible nearby duplicate shops.
+
+**Immediately active**
+
+No approval request, no waiting period.
+
+**All Admins**
+
+Visible immediately
+
+Can see and manage every shop in their organisation.
+
+**Salesmen**
+
+Visible immediately
+
+Can see shops on their permitted routes.
+
+### **Shop permissions I recommend**
+
+| Action                      | Admin                     | Salesman                            |
+| --------------------------- | ------------------------- | ----------------------------------- |
+| Add shop                    | Any route in organisation | Assigned route only                 |
+| Shop becomes active         | Immediately               | Immediately                         |
+| View all organisation shops | Yes                       | No                                  |
+| View permitted route shops  | Yes                       | Yes                                 |
+| Edit shop details           | Yes                       | Own created shop, subject to policy |
+| Change any route            | Yes                       | No                                  |
+| Approve shop                | Not required              | Not required                        |
+| Deactivate shop             | Yes                       | No                                  |
+
+I would also retain duplicate warnings. When a salesman attempts to add a shop near an existing shop, the application should display the nearby matches and allow them to continue if it is genuinely a different business. Avoid creating duplicates silently.
+
+For shop records, retain an audit trail:
+
+```json
+{
+  "organizationId": "YOUR_ORGANIZATION_ID",
+  "shopName": "ABC Stores",
+  "routeId": "ROUTE_ID",
+  "status": "active",
+  "createdByUid": "SALESMAN_UID",
+  "createdByRole": "salesman",
+  "createdAt": "SERVER_TIMESTAMP"
+}
+```
+
+The `status` should become `active` as part of creating the document. There should be no pending-approval state in the new workflow.
+
+For existing shops marked pending, the application should stop hiding them behind an approval filter. Any database cleanup or status migration should first produce a dry-run report.
+
+## **3. Why Firestore might say there is no data**
+
+There are several different failure modes, and they must not all be displayed as an empty shop list.
+
+| What actually happens                           | Likely explanation                                                                                |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `permission-denied`                             | Rules or role/membership checks reject the request                                                |
+| `failed-precondition`                           | Query may require an index or violates a query precondition                                       |
+| `unavailable`                                   | Connectivity or service issue                                                                     |
+| HTTP 503 `TRUSTED_POSTING_UNAVAILABLE`          | Your trusted backend is deliberately disabled                                                     |
+| Successful query, zero records                  | Wrong project, wrong collection, missing organisation filter value, or no records in that project |
+| First phone has data, second is empty offline   | The second phone may have no cached documents                                                     |
+| Data only appears in Preview mode on one device | Preview data is local and not shared                                                              |
+
+An important distinction: Firestore offline queries can return an empty result if that device has no cached documents. That is not proof that the online database is empty.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+1
+
+
+
+Likewise, Firestore real-time listeners need an error handler. When a listener encounters a permissions or invalid-query error, it stops receiving further events. The application must show that error instead of silently displaying an empty list.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+1
+
+
+
+The app should therefore display three distinct states:
+
+- Loading data.
+- No records found.
+- Data could not be loaded, with the actual error and a retry action.
+
+Never turn every Firestore exception into `[]`.
+
+## **4. The solution I recommend implementing**
+
+The implementation should use these principles:
+
+1. **One Firebase source of truth:** both phones use the same verified production project and Firestore database.
+2. **One organisation:** all Admins and Salesmen are provisioned as members of the same organisation.
+3. **Shared Admin access:** all active Admins read the same organisation-wide records.
+4. **Restricted Salesman access:** Salesmen see permitted routes and their own stock and operational records.
+5. **No shop approval:** Admin and Salesman shop creation both result in immediate activation.
+6. **Server-backed shared data:** Preview/local storage is not mistaken for production cloud data.
+7. **Visible loading errors:** diagnose permission failures, missing indexes, missing records and disabled APIs accurately.
+8. **No security shortcuts:** do not open every Firestore collection to all authenticated users.
+
+I would not introduce a second backend or redesign Karavali Field. Your existing repository and trusted-server architecture should be repaired to implement these permissions consistently.
+
+## **5. Implementation prompt for Antigravity / Gemini / AI Studio**
+
+This is the prompt I recommend using. It directs the coding agent to inspect the actual application, find the cause of the second Admin's missing data, and implement shared organisation access and immediate shop creation.
+
+
+
+# KARAVALI FIELD — MULTI-ADMIN SHARED DATA ACCESS, FIRESTORE QUERY REPAIR & INSTANT SHOP CREATION
+
+## Objective
+
+Fix the current Karavali Field application so that:
+
+1. All Admins in the same distributor organisation can access the same business data.
+2. Data created by one Admin is visible to every other active Admin in that organisation.
+3. Data created by Salesmen is visible to all Admins in that organisation.
+4. Salesmen have access to their permitted routes, shops, van stock and own operational records.
+5. Both Admins and Salesmen can add shops without requiring approval.
+6. Newly created shops become active and visible immediately.
+7. Firestore data actually loads on different phones and browsers.
+8. The application clearly reports Firebase project, authentication, authorisation, query and connectivity failures.
+
+This is an existing application repair, not a new architecture.
+
+Do not rewrite the project.
+
+Do not replace Firebase or introduce another backend.
+
+---
+
+# PART 1 — INSPECT THE REAL IMPLEMENTATION FIRST
+
+Inspect the source code, not just old phase reports.
+
+Review:
+
+- `src/firebase.ts`
+- `src/App.tsx`
+- `src/components/`
+- `src/repositories/`
+- `src/utils/businessEnv.ts`
+- `src/utils/businessStore.ts`
+- `src/utils/businessTransactions.ts`
+- `src/server/authMiddleware.ts`
+- `src/server/firebaseAdmin.ts`
+- `src/server/salesmanReadService.ts`
+- `src/server/trustedPostingService.ts`
+- `src/server/trustedApp.ts`
+- `src/utils/trustedApiClient.ts`
+- `firestore.rules`
+- `firestore.indexes.json`
+- `firebase.json`
+- `tests/`
+- `scripts/`
+
+Inspect the actual Firestore reads and writes for:
+
+- Shops.
+- Routes.
+- Users.
+- Admins.
+- Products.
+- Warehouses.
+- Parties.
+- Sales.
+- Visits.
+- Daily Closeouts.
+- Business documents.
+- Stock.
+- Salesman assignments.
+
+Search specifically for:
+
+- `ownerUid`
+- `createdByUid`
+- `userId`
+- `uid`
+- `organizationId`
+- `admin`
+- `approvalStatus`
+- `isApproved`
+- `pending`
+- `status`
+- `assignedRoutes`
+- `salesmanUid`
+- `PreviewBusinessRepository`
+- `FirestoreBusinessRepository`
+- All Firestore query filters.
+- All error handlers that return `[]` or replace failed reads with empty datasets.
+
+Identify exactly why one Admin cannot see records created by another Admin.
+
+Do not modify the system until this audit identifies the real read/write paths and access conditions.
+
+Produce a diagnosis table showing:
+
+| Module | Firestore project | Collection | Current query | Current rule | Problem |
+| ------ | ----------------- | ---------- | ------------- | ------------ | ------- |
+
+Do not speculate in this report. Populate it from actual code.
+
+---
+
+# PART 2 — VERIFY FIREBASE PROJECT AND DATA SOURCE
+
+There are multiple Firebase projects.
+
+Keep these identities separate:
+
+- `demo-karavali-feild`: Local Emulator only.
+- `karavali-feild`: Previous live project.
+- `karavali-feild-route`: New Firebase Web App project supplied by the owner.
+- `kinetic-surface-v4flp`: Forbidden project.
+
+The new browser configuration supplied by the owner uses:
+
+`karavali-feild-route`
+
+However, earlier application versions were reported to use:
+
+`karavali-feild`
+
+It has not been established whether the existing production Firestore data was migrated.
+
+## Required checks
+
+Inspect the browser's actual runtime:
+
+```
+firebaseApp.options.projectId
+```
+
+Also verify:
+
+- Firestore database ID.
+- Firebase Auth project.
+- Current authenticated UID.
+- Current role claim.
+- Repository implementation.
+- Environment mode.
+- Whether data is coming from Firestore server, Firestore cache or Preview localStorage.
+
+Never display the Firebase API key or ID token in diagnostics.
+
+Both devices must use the same intended Firebase production project.
+
+If the actual existing business data is in `karavali-feild`, do not silently switch to an empty `karavali-feild-route` database and report no data.
+
+Prepare a read-only project/data inventory.
+
+If a project migration is necessary, document it separately. Do not copy, overwrite, delete or migrate production documents during this task.
+
+Do not change the Emulator variables:
+
+```
+KARAVALI_EMULATOR_PROJECT_ID=demo-karavali-feild
+EMO_PROJECT_ID=demo-karavali-feild
+```
+
+Keep `KARAVALI_TRUSTED_POST_MODE=live_disabled` for the deployed backend.
+
+---
+
+# PART 3 — FIX ADMIN PROVISIONING
+
+Phase 5.7 introduced strict Admin checks.
+
+Verify the existing exact claim names and Firestore document structure.
+
+The intended access boundary requires:
+
+1. Valid Firebase Authentication identity.
+2. Admin custom claim.
+3. Active `admins/{uid}` document.
+4. Active `users/{uid}` profile.
+5. Correct organisation membership.
+
+All records must use the same UID from Firebase Authentication.
+
+For the existing claim convention, inspect whether the expected claim is:
+
+```
+{
+  "role": "admin"
+}
+```
+
+Do not silently replace the existing role-claim schema.
+
+## Provisioning workflow
+
+Implement or repair a secure Admin provisioning process.
+
+It must:
+
+- Use Firebase Admin SDK server-side.
+- Authenticate the actor requesting the change.
+- Require an already authorised Admin to promote another user, or use a separately protected bootstrap process.
+- Verify that the target user exists in Firebase Authentication.
+- Resolve the target's UID from the verified Firebase Auth record.
+- Set the correct custom claim.
+- Create or update `admins/{uid}`.
+- Create or update `users/{uid}`.
+- Set active status.
+- Assign the correct organisation ID.
+- Record the actor and timestamp.
+- Avoid conflicting roles or stale membership records.
+
+A client must never be able to grant itself Admin privileges by editing its own profile.
+
+Do not expose an unauthenticated public Admin-creation endpoint.
+
+## Token refresh
+
+After promotion, the user must reauthenticate or force-refresh the ID token:
+
+```
+await currentUser.getIdToken(true);
+```
+
+Reload the authoritative profile after the refresh.
+
+The application must not show Admin access merely because a local dropdown or stored role field says "admin".
+
+## Diagnostics
+
+Show an understandable error when Admin provisioning is incomplete:
+
+- Missing custom claim.
+- Missing Admin directory record.
+- Inactive Admin record.
+- Missing user profile.
+- Inactive profile.
+- Organisation mismatch.
+- Role conflict.
+
+Do not return a misleading blank dashboard for these failures.
+
+---
+
+# PART 4 — IMPLEMENT SHARED ORGANISATION DATA ACCESS
+
+This is the most important architectural correction.
+
+Karavali Field represents one distributor organisation with multiple Admins and Salesmen.
+
+It is not a separate personal database for each Admin.
+
+## Organisation membership
+
+Inspect whether the existing code already has a canonical organisation identifier.
+
+If it does, preserve and use it.
+
+If it does not, introduce one minimal, stable organisation identifier compatible with the current schema.
+
+Do not create a different organisation for each Admin.
+
+All Admins and Salesmen belonging to the same business must share the same `organizationId`.
+
+Use the existing `users/{uid}` and `admins/{uid}` structures wherever possible rather than introducing a duplicate membership system.
+
+The organisation ID must be authoritative and must not be accepted blindly from arbitrary request payloads.
+
+## Shared data documents
+
+All organisation-wide records should include an organisation identifier.
+
+Review and implement it consistently for:
+
+- Shops.
+- Routes.
+- Products.
+- Warehouses.
+- Customers / parties.
+- Suppliers.
+- Business profile.
+- Business settings.
+- Other shared master data.
+
+Operational and financial records must also receive the correct organisation boundary where appropriate.
+
+Example:
+
+```
+{
+  "organizationId": "EXISTING_OR_CANONICAL_ORGANIZATION_ID",
+  "name": "ABC Stores",
+  "createdByUid": "ACTUAL_AUTH_UID",
+  "createdAt": "SERVER_TIMESTAMP"
+}
+```
+
+Do not use `createdByUid` as a restriction preventing other Admins from viewing shared organisation records.
+
+Keep `createdByUid` for audit and attribution.
+
+## Admin read access
+
+Every active Admin in the same organisation must be able to read:
+
+- All organisation shops.
+- All organisation routes.
+- All organisation products.
+- All organisation warehouses.
+- All business master data.
+- All relevant organisation-wide reports.
+- Salesman-created shops.
+- Other Admin-created shops.
+
+Admin A and Admin B must see the same shared collection records.
+
+The result must not depend on which Admin created the record.
+
+## Admin write access
+
+Admins in the same organisation should be able to manage shared master data according to existing application permissions.
+
+Financial transaction posting must continue through the authorised server transaction boundary.
+
+Do not weaken direct client financial writes.
+
+## Salesman read access
+
+Salesmen must remain scoped.
+
+They should see:
+
+- Their assigned routes.
+- Shops belonging to those routes.
+- Their own van warehouse.
+- Their own invoices.
+- Their own collection records.
+- Their own operational summaries.
+
+They must not see:
+
+- Other Salesmen's private van stock.
+- Other Salesmen's invoices or collections.
+- Purchase costs.
+- Inventory valuation.
+- COGS or gross margin.
+- General ledger.
+- Supplier bills.
+- Private accounting records.
+
+Reuse the five existing scoped Salesman read APIs where appropriate.
+
+Do not reintroduce unrestricted `loadFullDataset()` calls in Salesman screens.
+
+---
+
+# PART 5 — REPAIR FIRESTORE QUERIES AND SECURITY RULES
+
+Do not solve this by allowing every signed-in user to read every collection.
+
+Security rules must enforce organisation membership and role.
+
+## Query design
+
+All Admin organisation-wide queries must filter by the canonical organisation identifier where the rules require that condition.
+
+Conceptually:
+
+```
+query(
+  collection(db, "shops"),
+  where("organizationId", "==", activeOrganizationId)
+);
+```
+
+The exact implementation must match the actual schema.
+
+Admin queries must not add:
+
+```
+where("createdByUid", "==", currentUser.uid)
+```
+
+when retrieving shared organisation records.
+
+That condition incorrectly hides documents created by other users.
+
+Salesman route queries must use the authenticated user's assigned route IDs.
+
+Their queries must include all required constraints so they can be authorised by Firestore rules.
+
+Remember:
+
+**Firestore security rules are not filters.**
+
+Do not expect Firestore to return only authorised documents from an unrestricted query.
+
+Queries must guarantee that every possible returned document satisfies the rule.
+
+## Firestore rule design
+
+Implement reusable functions for:
+
+- `isSignedIn()`
+- `isActiveUser()`
+- `isActiveAdmin()`
+- `isActiveSalesman()`
+- `belongsToOrganization(orgId)`
+- `isAssignedToRoute(routeId)`
+
+The exact function names may differ, but the behaviour must be equivalent.
+
+For shared master data:
+
+- Active Admins may read organisation records.
+- Active Admins may manage approved master-data operations.
+- Salesmen may read the permitted shared data.
+- Salesmen may create a shop within their organisation and assigned route.
+- Salesmen may not modify protected financial or inventory ledgers.
+
+Never authorize a user merely because their request body says `role: "admin"`.
+
+Never accept arbitrary `organizationId` from the browser without validating it against authenticated membership.
+
+Preserve the Phase 5.7 direct-write denials for authoritative financial collections.
+
+The following direct client writes must stay denied for Admin and Salesman:
+
+- Payments.
+- Journal entries.
+- Stock movements.
+- Stock balances.
+- Document sequences.
+- Idempotency keys.
+- Business audit logs.
+- Other server-authoritative ledger records.
+
+The server Admin SDK bypasses Firestore Rules. All server endpoints must therefore verify the Firebase ID token and independently enforce organisation and role scope.
+
+---
+
+# PART 6 — REMOVE SHOP APPROVAL WORKFLOW COMPLETELY
+
+The business requirement has changed.
+
+**All authorised Admins and Salesmen can add shops. No Admin approval is required.**
+
+Do not leave an approval screen or an invisible approval filter behind.
+
+Audit the complete shop lifecycle:
+
+- Add Shop modal/page.
+- Shop repository.
+- Shop Firestore writes.
+- Shop list query.
+- Route shop list.
+- Today's route.
+- Map markers.
+- Dashboard counters.
+- Shop detail.
+- Search.
+- Duplicate detection.
+- Admin screens.
+- Salesman screens.
+- Firestore rules.
+- Change logs.
+- Translations.
+
+Search for:
+
+- `approvalStatus`
+- `approved`
+- `isApproved`
+- `pending`
+- `awaitingApproval`
+- `approveShop`
+- `rejectShop`
+- `pendingApproval`
+
+Remove approval gating from the actual user workflow.
+
+Do not indiscriminately delete legacy data fields or unrelated `pending` statuses used by other modules.
+
+## New shop creation behaviour
+
+### Admin
+
+Admin can create a shop in any route belonging to the same organisation.
+
+### Salesman
+
+Salesman can create a shop only in an assigned route.
+
+If the UI opens Add Shop from a route page, preselect the current route.
+
+If it opens from a general route view, require a route selection from the Salesman's assigned routes.
+
+### Required new shop fields
+
+- Shop name.
+- Valid GPS coordinates.
+- Route.
+- Organisation identifier.
+- Creator UID.
+- Creator role.
+- Creation timestamp.
+
+Optional:
+
+- Owner name.
+- Phone number.
+- Address or landmark.
+- Shop photograph.
+- Notes.
+
+Use server timestamps where applicable.
+
+## Immediate activation
+
+On successful creation:
+
+```
+{
+  "status": "active",
+  "organizationId": "CANONICAL_ORGANIZATION_ID",
+  "createdByUid": "AUTHENTICATED_UID",
+  "createdByRole": "salesman",
+  "createdAt": "SERVER_TIMESTAMP"
+}
+```
+
+Do not require an Admin approval action.
+
+Do not write new shops as pending.
+
+Remove pending approval badges and waiting states.
+
+## Visibility
+
+A newly created Salesman shop must be visible:
+
+- Immediately to the creator.
+- Immediately to all Admins in the organisation.
+- To Salesmen permitted to access its assigned route.
+
+A newly created Admin shop must be visible to every Admin in the organisation.
+
+All shop listings and map markers must use the appropriate shared organisation/route queries.
+
+## Duplicate detection
+
+Retain duplicate warnings.
+
+Check for potentially similar nearby shops using existing shop search and location capabilities.
+
+Warn the user, show nearby matching shops, and allow continuation when it is genuinely a separate shop.
+
+Do not silently create duplicates.
+
+Do not block a legitimate shop solely because another shop has a similar name.
+
+## Existing pending shops
+
+The new application must not continue hiding existing shops just because an old `approvalStatus` field says `pending`.
+
+Create a read-only dry-run report that identifies records affected by removing approval gating.
+
+Do not perform production mutations in this phase.
+
+Where necessary, implement a controlled migration script for eventual approval, with backups, counts and idempotency.
+
+Do not automatically rewrite live shop records without permission.
+
+---
+
+# PART 7 — FIX FIRESTORE DATA-FETCHING AND ERROR HANDLING
+
+Inspect every data-loading path.
+
+The UI must distinguish:
+
+1. Loading.
+2. Successfully loaded with records.
+3. Successfully loaded with zero records.
+4. Permission denied.
+5. Authentication expired.
+6. Organisation membership unavailable.
+7. Wrong project.
+8. Missing Firestore index.
+9. Network unavailable.
+10. Trusted server unavailable.
+11. Preview/local mode.
+
+Do not replace all failures with an empty array.
+
+Search for code such as:
+
+```
+catch {
+  return [];
+}
+```
+
+or:
+
+```
+setData([]);
+```
+
+when that happens after an unsuccessful network request.
+
+Replace misleading fallback behaviour with typed error handling.
+
+For real-time listeners, include Firestore error callbacks.
+
+For production Admin diagnosis, prefer a server-confirmed read when appropriate. Distinguish data returned from cache from data returned by the server.
+
+Show the following useful diagnostics without revealing secrets:
+
+- Firebase project ID.
+- Firestore database ID.
+- Environment mode.
+- Repository type.
+- Current UID.
+- Resolved role.
+- Active organisation ID.
+- Collection path.
+- Query scope.
+- Number of documents returned.
+- Data source: server or cache.
+- Exact safe error code.
+- Last successful sync time.
+
+Do not show:
+
+- API keys.
+- Firebase ID tokens.
+- Refresh tokens.
+- Service account data.
+- Private contact information.
+- Sensitive financial details.
+
+Add an Admin-only System Diagnostics screen or equivalent protected diagnostics panel.
+
+This screen must make it possible to tell whether a problem is caused by the wrong project, missing role membership, failed rules, empty query results or an unavailable server.
+
+---
+
+# PART 8 — PREVIEW MODE MUST NOT LOOK LIKE SHARED PRODUCTION DATA
+
+The application has a PreviewBusinessRepository using local storage.
+
+This is useful for demonstration and development but it must not be confused with shared Firestore data.
+
+Verify that:
+
+- Preview records remain local to that browser/device.
+- Preview mode displays an explicit Preview indicator.
+- Firebase mode uses actual Firestore.
+- There is no silent fallback from a failed Firebase request to Preview data.
+- Data from Preview is not described as synchronized between devices.
+- Switching modes does not destroy either dataset.
+
+When a user opens the app on another phone, it should be clear which backend is active.
+
+---
+
+# PART 9 — TEST THE EXACT MULTI-USER SCENARIO
+
+Build real Auth Emulator + Firestore Emulator integration tests.
+
+Do not rely only on mocked repositories.
+
+Use synthetic users:
+
+- Admin A.
+- Admin B.
+- Salesman A.
+- Salesman B.
+- Inactive Admin.
+- User from another organisation.
+
+Give Admin A and Admin B the same organisation ID.
+
+Assign Salesman A and Salesman B different routes.
+
+Seed organisation-level test data.
+
+## Test A — Two Admins share data
+
+1. Admin A creates a shop.
+2. Admin B reads the organisation shop list.
+3. Admin B must see the shop created by Admin A.
+4. Admin B creates a product.
+5. Admin A must see that product.
+6. Admin B creates a route.
+7. Admin A must see that route.
+8. Admin A and Admin B must receive identical shared master-data results.
+
+## Test B — Salesman creates shop
+
+1. Salesman A signs in.
+2. Salesman A selects one of their assigned routes.
+3. Salesman A creates a shop.
+4. The shop must be saved as active immediately.
+5. No approval field or approval action is required.
+6. Admin A sees the shop.
+7. Admin B sees the shop.
+8. Salesman A sees the shop.
+9. Salesman B sees it only if their assigned route permissions allow it.
+
+## Test C — Admin creates shop
+
+1. Admin A creates a shop.
+2. It appears immediately.
+3. Admin B sees it.
+4. Salesmen assigned to the shop's route can see it.
+
+## Test D — Security restrictions
+
+Verify that:
+
+- Salesman cannot add a shop to an unassigned route.
+- Salesman cannot change organisationId.
+- Salesman cannot become an Admin by editing users/{uid}.
+- Admin from another organisation cannot view this organisation's records.
+- A disabled user cannot access data.
+- A stale Admin claim without an active Admin record fails.
+- Admin cannot directly edit protected ledgers.
+- Salesmen cannot read purchase costs or financial ledgers.
+- Salesman A cannot read Salesman B's van stock or private sales.
+
+## Test E — Real cross-device simulation
+
+Use separate authenticated browser contexts and separate clients.
+
+Do not share:
+
+- Local storage.
+- IndexedDB.
+- Firestore persistent cache.
+- Authentication session state.
+
+Both clients must connect to the same Firestore Emulator project and share data through actual server reads.
+
+This is essential.
+
+A two-tab test using the same local browser storage is not sufficient proof of multi-device access.
+
+## Test F — Actual error visibility
+
+Simulate:
+
+- Permission denied.
+- Missing role.
+- Wrong project.
+- Missing index.
+- Network unavailable.
+- Empty collection.
+- Trusted API 503.
+
+Each must produce a distinguishable state.
+
+---
+
+# PART 10 — MIGRATION AND BACKWARD COMPATIBILITY
+
+Inspect existing Firestore documents for:
+
+- Missing organisation IDs.
+- Owner-only fields.
+- Legacy shop approval status.
+- Creator UID.
+- Route assignments.
+- Missing active status.
+- Legacy shop schema.
+
+Create a read-only schema inventory.
+
+If older documents do not have `organizationId`, do not silently assume all records belong to the same organisation.
+
+Produce a safe one-time migration plan.
+
+The plan must include:
+
+1. Document counts per collection.
+2. Existing organisation identifiers.
+3. Documents without organisation identifiers.
+4. Conflicting creator IDs.
+5. Existing route references.
+6. Existing shop approval states.
+7. Records that cannot be safely classified.
+8. Before/after validation.
+9. Backup and rollback plan.
+10. Idempotent migration logic.
+
+Use Emulator datasets to prove the migration.
+
+Do not modify production records during this task.
+
+Preserve the existing storage keys, offline queue v2, business transactions and accounting logic.
+
+---
+
+# PART 11 — KEEP EXISTING PRODUCTION SECURITY BOUNDARIES
+
+Do not enable live trusted financial posting as part of this task.
+
+Keep:
+
+```
+KARAVALI_TRUSTED_POST_MODE=live_disabled
+```
+
+Keep:
+
+```
+KARAVALI_EMULATOR_PROJECT_ID=demo-karavali-feild
+EMO_PROJECT_ID=demo-karavali-feild
+```
+
+Do not deploy:
+
+- Firestore Rules.
+- Firestore indexes.
+- Production data migrations.
+- Backup/import scripts.
+- Production financial backend.
+
+Do not modify either live database merely to make the test pass.
+
+Do not use `kinetic-surface-v4flp`.
+
+Any required production changes must be presented as a separate, reviewed deployment plan.
+
+---
+
+# PART 12 — REQUIRED DOCUMENTATION
+
+Create:
+
+`docs/architecture/MULTI_ADMIN_DATA_ACCESS.md`
+
+Explain:
+
+- Firebase project identity.
+- Shared organisation model.
+- Admin provisioning.
+- Admin permissions.
+- Salesman permissions.
+- Shared shop visibility.
+- Route restrictions.
+- Firestore rules.
+- Query requirements.
+- Preview versus Firebase mode.
+- Trusted API boundaries.
+
+Create:
+
+`docs/operations/FIRESTORE_DATA_DIAGNOSTICS.md`
+
+Explain how to diagnose:
+
+- Wrong Firebase project.
+- Missing records.
+- Missing Admin claim.
+- Missing directory record.
+- Organisation mismatch.
+- `permission-denied`.
+- `failed-precondition`.
+- `unavailable`.
+- 503 trusted API.
+- Local Preview data.
+- Offline cache.
+
+Update README where appropriate.
+
+---
+
+# PART 13 — REQUIRED FINAL REPORT
+
+Create:
+
+`PHASE_5_9_MULTI_ADMIN_AND_SHOP_WORKFLOW_REPORT.md`
+
+Include:
+
+1. Original root cause(s).
+2. Firebase project findings.
+3. Admin provisioning fix.
+4. Organisation data-model changes.
+5. Firestore query corrections.
+6. Firestore rule corrections.
+7. Shop approval workflow removal.
+8. Shop creation permissions.
+9. New and legacy shop visibility behaviour.
+10. System Diagnostics implementation.
+11. Actual Emulator tests.
+12. Cross-device test results.
+13. Backward compatibility.
+14. Required production migration, if any.
+15. Files changed.
+16. Remaining blockers.
+
+Use exact test counts and observed results.
+
+Distinguish unit tests from real Auth/Firestore Emulator tests.
+
+Do not claim that production has been fixed merely because Emulator tests passed.
+
+The final verdict must be one of:
+
+- `MULTI-ADMIN DATA ACCESS VERIFIED`
+- `MULTI-ADMIN DATA ACCESS PARTIALLY VERIFIED`
+- `MULTI-ADMIN DATA ACCESS BLOCKED`
+
+Also state separately whether production deployment is still pending.
+
+---
+
+# FINAL INSTRUCTION
+
+The immediate priority is to solve the real complaint:
+
+**When Admin A creates data, Admin B must see the same organisation data without requiring the document creator to manually share every record.**
+
+**When a Salesman adds a shop, it must become active immediately and appear to both Admins without approval.**
+
+Do not weaken security to achieve this.
+
+Find the original data-fetching failure, correct the project identity and membership model, fix the queries and rules together, and prove it with separate authenticated clients against the real Firestore Emulator.
+
+Do not deploy live changes until the findings and migration requirements are documented.
+
+## **6. How you will know the fix is actually working**
+
+After the coding agent completes the work, perform this simple test with two Admin accounts and one Salesman.
+
+**Multi-user verification checklist**
+
+0 / 10 verified
+
+Not yet complete
+
+Both phones show the same Firebase project ID.
+
+Admin A creates a new shop.
+
+Admin B can see that shop without refreshing the database manually.
+
+Admin B creates a product.
+
+Admin A can see that product.
+
+Salesman A creates a shop on an assigned route.
+
+The new shop appears immediately without an approval step.
+
+Both Admins see the Salesman's new shop.
+
+Salesman A cannot see another Salesman's private van stock.
+
+The app reports an actual error instead of showing a false empty list.
+
+**My strongest recommendation:** investigate the Firebase project mismatch and Admin provisioning before changing shop rules. If the application is connected to the wrong database, changing its permissions will not make the missing records appear. Once project identity is verified, fix organisation-wide access and remove the shop approval workflow.
+
+## **Research sources**
+
+These are the most relevant references I found, including the Firebase documentation and Stack Overflow discussions:
+
+1. [Firebase — Securely query data](https://firebase.google.com/docs/firestore/security/rules-query?utm_source=chatgpt.com): why Firestore rules are not filters.
+2. [Firebase — Custom claims and Security Rules](https://firebase.google.com/docs/auth/admin/custom-claims?utm_source=chatgpt.com): how Admin roles are assigned and propagated to existing sessions.
+3. [Firebase — Role-based access for users and groups](https://firebase.google.com/docs/firestore/solutions/role-based-access?hl=en\&utm_source=chatgpt.com): collaborative data access.
+4. [Firebase — Configuring multiple projects](https://firebase.google.com/docs/projects/multiprojects?utm_source=chatgpt.com): separate Firebase environments and projects.
+5. [Stack Overflow — Firestore permission denied with queries](https://stackoverflow.com/questions/63176122/firestore-security-get-with-a-where-query-using-array-contains-produces-a-permis?utm_source=chatgpt.com): a practical example of a query violating security rules.
+6. [Stack Overflow — Firestore permission denied](https://stackoverflow.com/questions/73007711/cloud-firestore-permission-denied-with-flutter?utm_source=chatgpt.com): why query conditions must match the security rules.
+7. [Firebase — Firestore real-time listeners](https://firebase.google.com/docs/firestore/query-data/listen?utm_source=chatgpt.com): handling failed data subscriptions.
+8. [Firebase — Testing Firestore Security Rules](https://firebase.google.com/docs/firestore/security/test-rules-emulator?utm_source=chatgpt.com): how to verify these access rules safely in the Emulator.
+
+The critical objective is to establish **one shared organisation database, multiple properly provisioned Admins, restricted Salesman access and immediate shop creation without approvals**.

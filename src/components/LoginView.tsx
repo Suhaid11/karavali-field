@@ -77,7 +77,7 @@ export function LoginView({
                 <ShieldCheck className="h-5 w-5 text-brand" />
                 <div className="text-sm font-bold text-ink">Role-based access</div>
                 <div className="text-xs text-ink-muted leading-relaxed">
-                  Salesmen submit shops for approval. Admins manage the full directory.
+                  Admins share full organisation data. Salesmen add active shops directly to their assigned routes.
                 </div>
               </div>
               <div className="space-y-1.5">

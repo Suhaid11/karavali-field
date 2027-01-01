@@ -45,6 +45,7 @@ export const INDIAN_STATES: IndianStateOption[] = [
 
 export interface BusinessSettings {
   id: 'default';
+  organizationId?: string;
   businessName: string;
   legalName: string;
   gstin: string;
@@ -80,6 +81,7 @@ export interface BusinessSettings {
 
 export interface Party {
   id: string;
+  organizationId?: string;
   type: PartyType;
   name: string;
   contactPerson: string;
@@ -109,6 +111,7 @@ export type ReturnStockCondition = 'saleable' | 'damaged' | 'quarantine' | 'lost
 
 export interface BusinessItem {
   id: string;
+  organizationId?: string;
   kind: ItemKind;
   name: string;
   sku: string;
@@ -135,6 +138,7 @@ export interface BusinessItem {
 
 export interface Warehouse {
   id: string;
+  organizationId?: string;
   name: string;
   code: string;
   address: string;
@@ -202,6 +206,7 @@ export interface PartySnapshot {
 
 export interface SalesDocument {
   id: string;
+  organizationId?: string;
   docType: SalesDocType;
   /** Blank for offline/unsynced drafts — assigned atomically online on posting */
   docNumber: string;
@@ -258,6 +263,7 @@ export interface SalesDocument {
 
 export interface PurchaseDocument {
   id: string;
+  organizationId?: string;
   docType: PurchaseDocType;
   docNumber: string;
   supplierInvoiceNo: string;
@@ -307,6 +313,7 @@ export interface PaymentAllocation {
 
 export interface PaymentRecord {
   id: string;
+  organizationId?: string;
   direction: 'in' | 'out';
   paymentNumber: string;
   financialYear: string;
@@ -331,6 +338,7 @@ export interface PaymentRecord {
 
 export interface CashBankAccount {
   id: string;
+  organizationId?: string;
   name: string;
   kind: 'cash' | 'bank' | 'upi';
   accountNumberMasked: string;
@@ -344,6 +352,7 @@ export interface CashBankAccount {
 
 export interface CashBankTransfer {
   id: string;
+  organizationId?: string;
   transferDate: string;
   fromAccountId: string;
   fromAccountName: string;
@@ -358,6 +367,7 @@ export interface CashBankTransfer {
 
 export interface ExpenseRecord {
   id: string;
+  organizationId?: string;
   kind: 'expense' | 'other_income';
   entryNumber: string;
   financialYear: string;
@@ -396,6 +406,7 @@ export type StockMovementType =
 
 export interface StockMovement {
   id: string;
+  organizationId?: string;
   itemId: string;
   itemName: string;
   sku: string;
@@ -422,6 +433,7 @@ export type AccountType = 'asset' | 'liability' | 'equity' | 'income' | 'expense
 
 export interface Account {
   id: string;
+  organizationId?: string;
   code: string;
   name: string;
   type: AccountType;
@@ -443,6 +455,7 @@ export interface JournalLine {
 
 export interface JournalEntry {
   id: string;
+  organizationId?: string;
   entryNumber: string;
   financialYear: string;
   entryDate: string;
@@ -483,6 +496,7 @@ export interface DocumentSequence {
 
 export interface BusinessAuditLog {
   id: string;
+  organizationId?: string;
   entityType: string;
   entityId: string;
   action: string;

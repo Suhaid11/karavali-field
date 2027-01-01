@@ -30,6 +30,7 @@ import {
   optimiseStopsByRoadMatrix,
   type RoadRouteResult,
 } from '../utils/routing';
+import { GoogleMapsNavButton } from './GoogleMapsNavButton';
 import { RoutePickerMap } from './RouteMaps';
 
 interface RouteFormModalProps {
@@ -565,7 +566,14 @@ export function RouteFormModal({
                       <div className="font-semibold text-ink truncate">{shop.shopName}</div>
                       <div className="text-ink-muted truncate">{shop.area || shop.town}</div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1 shrink-0">
+                      <GoogleMapsNavButton
+                        coordinates={{ lat: shop.lat, lng: shop.lng }}
+                        shopName={shop.shopName}
+                        label={t.navigateGoogleMaps}
+                        unavailableMessage={t.locationUnavailableGps}
+                        compact
+                      />
                       <button
                         type="button"
                         onClick={() => setShopIds((prev) => moveItemInList(prev, index, index - 1))}

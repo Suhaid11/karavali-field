@@ -45,6 +45,7 @@ function stripUndefinedDeep(value) {
 
 async function seedDataset(db, ds, actorUid = 'admin-emu-1') {
   const stamp = {
+    organizationId: 'org_karavali_default',
     schemaVersion: BUSINESS_SCHEMA_VERSION,
     createdByUid: actorUid,
     updatedByUid: actorUid,

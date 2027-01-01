@@ -12,17 +12,32 @@ import { validateTrustedSalesInvoicePayload } from '../utils/trustedPostingValid
 import {
   requireActiveKaravaliUser,
   requireFirebaseIdentity,
+  requireKaravaliRole,
   type AuthenticatedRequest,
   type TokenVerifier,
 } from './authMiddleware.ts';
 import {
+  provisionOrganizationUser,
+  type AdminAuthProvisioner,
+  type ProvisionUserRequestPayload,
+} from './adminProvisioningService.ts';
+import { bootstrapAuthenticatedUser } from './userBootstrapService.ts';
+import {
   createAdminFirestoreDataReader,
   createAdminFirestoreTxRunner,
+  evaluateAdminProvisioningEnv,
   evaluateTrustedServerEnv,
+  evaluateUserBootstrapEnv,
+  getProvisioningAdminAuth,
+  getProvisioningAdminFirestore,
   getTrustedAdminAuth,
   getTrustedAdminFirestore,
+  getUserBootstrapAdminAuth,
+  getUserBootstrapAdminFirestore,
+  type AdminProvisioningEnvEvaluation,
   type ServerDataReader,
   type TrustedServerEnvEvaluation,
+  type UserBootstrapEnvEvaluation,
 } from './firebaseAdmin.ts';
 import {
   getSalesmanCatalog,
@@ -41,6 +56,7 @@ export interface TrustedServerDeps {
   env?: Record<string, string | undefined>;
   /** Optional injected overrides for deterministic unit & Auth-Emulator-only tests */
   tokenVerifier?: TokenVerifier;
+  authProvisioner?: AdminAuthProvisioner;
   txRunner?: TxRunner;
   dataReader?: ServerDataReader;
   rateLimitMaxPerMinute?: number;
@@ -131,15 +147,47 @@ export function isAllowedOrigin(
 
 export function attachTrustedApiRoutes(app: Express, deps: TrustedServerDeps = {}): {
   getEnvStatus: () => TrustedServerEnvEvaluation;
+  getProvisioningStatus: () => AdminProvisioningEnvEvaluation;
+  getUserBootstrapStatus: () => UserBootstrapEnvEvaluation;
 } {
   const envSource = deps.env ?? process.env;
   const getEnvStatus = () => evaluateTrustedServerEnv(envSource);
-  const hasInjectedBackend = Boolean(deps.tokenVerifier && deps.txRunner && deps.dataReader);
-  const isBackendActive = () => hasInjectedBackend || getEnvStatus().enabled;
+  const getProvisioningStatus = () => evaluateAdminProvisioningEnv(envSource);
+  const getUserBootstrapStatus = () => evaluateUserBootstrapEnv(envSource);
+  const provisioningExplicitlyDisabled =
+    (envSource.KARAVALI_ADMIN_PROVISIONING_MODE || '').trim().toLowerCase() === 'disabled';
+  const bootstrapExplicitlyDisabled =
+    (envSource.KARAVALI_USER_BOOTSTRAP_MODE || '').trim().toLowerCase() === 'disabled';
+  const hasInjectedFinancialBackend = Boolean(deps.tokenVerifier && deps.txRunner && deps.dataReader);
+  const hasInjectedProvisioningBackend = Boolean(deps.tokenVerifier && deps.dataReader && deps.authProvisioner);
+  const hasInjectedBootstrapBackend = Boolean(deps.tokenVerifier && deps.dataReader);
+  const isBackendActive = () => hasInjectedFinancialBackend || getEnvStatus().enabled;
+  const isProvisioningActive = () =>
+    !provisioningExplicitlyDisabled &&
+    (hasInjectedProvisioningBackend || hasInjectedFinancialBackend || getProvisioningStatus().enabled);
+  const isUserBootstrapActive = () =>
+    !bootstrapExplicitlyDisabled &&
+    (hasInjectedBootstrapBackend || getUserBootstrapStatus().enabled);
 
   const getTokenVerifier = (): TokenVerifier => {
     if (deps.tokenVerifier) return deps.tokenVerifier;
     const auth = getTrustedAdminAuth(envSource);
+    return {
+      verifyIdToken: (token: string, checkRevoked = true) => auth.verifyIdToken(token, checkRevoked),
+    };
+  };
+
+  const getProvisioningTokenVerifier = (): TokenVerifier => {
+    if (deps.tokenVerifier) return deps.tokenVerifier;
+    const auth = getProvisioningAdminAuth(envSource);
+    return {
+      verifyIdToken: (token: string, checkRevoked = true) => auth.verifyIdToken(token, checkRevoked),
+    };
+  };
+
+  const getBootstrapTokenVerifier = (): TokenVerifier => {
+    if (deps.tokenVerifier) return deps.tokenVerifier;
+    const auth = getUserBootstrapAdminAuth(envSource);
     return {
       verifyIdToken: (token: string, checkRevoked = true) => auth.verifyIdToken(token, checkRevoked),
     };
@@ -153,6 +201,41 @@ export function attachTrustedApiRoutes(app: Express, deps: TrustedServerDeps = {
   const getDataReader = (): ServerDataReader => {
     if (deps.dataReader) return deps.dataReader;
     return createAdminFirestoreDataReader(getTrustedAdminFirestore(envSource));
+  };
+
+  const getProvisioningDataReader = (): ServerDataReader => {
+    if (deps.dataReader) return deps.dataReader;
+    return createAdminFirestoreDataReader(getProvisioningAdminFirestore(envSource));
+  };
+
+  const getBootstrapDataReader = (): ServerDataReader => {
+    if (deps.dataReader) return deps.dataReader;
+    return createAdminFirestoreDataReader(getUserBootstrapAdminFirestore(envSource));
+  };
+
+  const getAuthProvisioner = (): AdminAuthProvisioner => {
+    if (deps.authProvisioner) return deps.authProvisioner;
+    const auth = getProvisioningAdminAuth(envSource);
+    return {
+      getUser: (uid: string) => auth.getUser(uid),
+      getUserByEmail: (email: string) => auth.getUserByEmail(email),
+      setCustomUserClaims: (uid: string, claims: Record<string, unknown> | null) =>
+        auth.setCustomUserClaims(uid, claims),
+      revokeRefreshTokens: (uid: string) => auth.revokeRefreshTokens(uid),
+    };
+  };
+
+  const getBootstrapAuthLookup = () => {
+    if (deps.authProvisioner) {
+      return { getUser: (uid: string) => deps.authProvisioner!.getUser(uid) };
+    }
+    if (deps.tokenVerifier && deps.dataReader) {
+      return undefined;
+    }
+    const auth = getUserBootstrapAdminAuth(envSource);
+    return {
+      getUser: (uid: string) => auth.getUser(uid),
+    };
   };
 
   app.disable('x-powered-by');
@@ -239,34 +322,59 @@ export function attachTrustedApiRoutes(app: Express, deps: TrustedServerDeps = {
     });
   });
 
-  // Readiness endpoint — honestly separates web app readiness from disabled Business Suite posting
+  // Readiness endpoint — honestly separates web app readiness from Business Suite posting
   app.get('/readyz', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const envEval = getEnvStatus();
     const active = isBackendActive();
+    const provEval = getProvisioningStatus();
+    const provActive = isProvisioningActive();
+    const bootEval = getUserBootstrapStatus();
+    const bootActive = isUserBootstrapActive();
     const frontendReady = deps.isFrontendReady ? deps.isFrontendReady() : true;
     res.status(frontendReady ? 200 : 503).json({
       ok: frontendReady,
       status: frontendReady ? 'ready' : 'not_ready',
       frontendReady,
       businessTrustedPostingReady: active,
-      trustedPostingMode: active ? 'emulator' : 'disabled',
+      trustedPostingMode: active ? (envEval.enabled ? envEval.mode : 'emulator') : 'disabled',
+      trustedPostingProjectId: envEval.enabled ? envEval.projectId : null,
+      adminProvisioningReady: provActive,
+      adminProvisioningMode: provActive ? (provEval.enabled ? provEval.mode : 'emulator') : 'disabled',
+      adminProvisioningProjectId: provEval.enabled ? provEval.projectId : null,
+      userBootstrapReady: bootActive,
+      userBootstrapMode: bootActive ? (bootEval.enabled ? bootEval.mode : 'emulator') : 'disabled',
+      userBootstrapProjectId: bootEval.enabled ? bootEval.projectId : null,
     });
   });
 
   // Health endpoint — strictly reports verified server environment status
   app.get('/api/health', (_req, res) => {
     const envEval = getEnvStatus();
+    const provEval = getProvisioningStatus();
+    const bootEval = getUserBootstrapStatus();
     const active = isBackendActive();
+    const provActive = isProvisioningActive();
+    const bootActive = isUserBootstrapActive();
+    const resolvedPostingMode = active ? (envEval.enabled ? envEval.mode : 'emulator') : 'disabled';
     res.json({
       ok: true,
       app: 'Karavali Field',
       mapProvider: 'maplibre-openfreemap',
       trustedPostingCommitEnabled: active,
-      trustedPostingMode: envEval.mode,
+      trustedPostingMode: resolvedPostingMode,
       trustedPostingProjectId: envEval.enabled ? envEval.projectId : null,
       trustedPostingStatus: active
-        ? 'emulator_trusted_posting_active'
+        ? resolvedPostingMode === 'live_enabled'
+          ? 'live_trusted_posting_active'
+          : 'emulator_trusted_posting_active'
         : `fail_closed:${envEval.reasonCode.toLowerCase()}`,
+      adminProvisioningEnabled: provActive,
+      adminProvisioningMode: provActive ? (provEval.enabled ? provEval.mode : 'emulator') : 'disabled',
+      adminProvisioningProjectId: provEval.enabled ? provEval.projectId : null,
+      userBootstrapEnabled: bootActive,
+      userBootstrapMode: bootActive ? (bootEval.enabled ? bootEval.mode : 'emulator') : 'disabled',
+      userBootstrapProjectId: bootEval.enabled ? bootEval.projectId : null,
     });
   });
 
@@ -302,7 +410,7 @@ export function attachTrustedApiRoutes(app: Express, deps: TrustedServerDeps = {
     });
   });
 
-  // Fail-closed gate for all authenticated Firestore-backed trusted endpoints
+  // Fail-closed gate for financial trusted posting & salesman read endpoints
   const requireTrustedBackendEnabled = (_req: Request, res: Response, next: NextFunction): void => {
     if (!isBackendActive()) {
       const envEval = getEnvStatus();
@@ -317,10 +425,46 @@ export function attachTrustedApiRoutes(app: Express, deps: TrustedServerDeps = {
     next();
   };
 
+  // Narrowly scoped fail-closed gate for Admin & Team provisioning endpoints ONLY
+  const requireAdminProvisioningEnabled = (_req: Request, res: Response, next: NextFunction): void => {
+    if (!isProvisioningActive()) {
+      const provEval = getProvisioningStatus();
+      res.status(503).json({
+        ok: false,
+        code: 'ADMIN_PROVISIONING_UNAVAILABLE',
+        reasonCode: provEval.reasonCode,
+        message: provEval.reasonMessage,
+      });
+      return;
+    }
+    next();
+  };
+
+  // Dedicated fail-closed gate for idempotent pending-user bootstrap ONLY (decoupled from Admin provisioning)
+  const requireUserBootstrapEnabled = (_req: Request, res: Response, next: NextFunction): void => {
+    if (!isUserBootstrapActive()) {
+      const bootEval = getUserBootstrapStatus();
+      res.status(503).json({
+        ok: false,
+        code: 'USER_BOOTSTRAP_UNAVAILABLE',
+        reasonCode: bootEval.reasonCode,
+        message: bootEval.reasonMessage,
+      });
+      return;
+    }
+    next();
+  };
+
   const authChain = [
     requireTrustedBackendEnabled,
     requireFirebaseIdentity(getTokenVerifier),
     requireActiveKaravaliUser(getDataReader),
+  ];
+
+  const provisioningAuthChain = [
+    requireAdminProvisioningEnabled,
+    requireFirebaseIdentity(getProvisioningTokenVerifier),
+    requireActiveKaravaliUser(getProvisioningDataReader),
   ];
 
   // Authoritative server-side commit endpoint (allowlisted operations ONLY)
@@ -388,7 +532,106 @@ export function attachTrustedApiRoutes(app: Express, deps: TrustedServerDeps = {
   app.get('/api/business/salesman/shop-history', ...authChain, wrapReadHandler(getSalesmanShopHistory));
   app.get('/api/business/salesman/daily-summary', ...authChain, wrapReadHandler(getSalesmanDailySummary));
 
-  return { getEnvStatus };
+  // Idempotent server-side user profile bootstrap for ANY verified Firebase Auth user.
+  // Explicitly decoupled from `KARAVALI_ADMIN_PROVISIONING_MODE` and `KARAVALI_TRUSTED_POST_MODE`
+  // so brand-new Google users safely create unassigned pending-access profiles while Admin
+  // provisioning stays `disabled` and financial posting stays `live_disabled`.
+  app.post(
+    '/api/auth/bootstrap',
+    requireJsonContentType,
+    requireUserBootstrapEnabled,
+    requireFirebaseIdentity(getBootstrapTokenVerifier),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const result = await bootstrapAuthenticatedUser({
+          decoded: req.firebaseToken!,
+          dataReader: getBootstrapDataReader(),
+          authUserLookup: getBootstrapAuthLookup(),
+        });
+        res.status(result.created ? 201 : 200).json(result);
+      } catch (err) {
+        if (err instanceof TrustedApiError) {
+          res.status(err.status).json({
+            ok: false,
+            code: err.code,
+            message: err.message,
+          });
+          return;
+        }
+        const rawCode =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        const rawMsg = err instanceof Error ? err.message : '';
+        const isBackendPermissionOrCred =
+          rawCode === '7' ||
+          /permission_denied|could not load the default credentials|default credentials/i.test(rawMsg);
+        if (isBackendPermissionOrCred) {
+          res.status(503).json({
+            ok: false,
+            code: 'USER_BOOTSTRAP_UNAVAILABLE',
+            message:
+              'Server user bootstrap credentials are not granted in this runtime; falling back to rules-validated registration.',
+          });
+          return;
+        }
+        res.status(500).json({
+          ok: false,
+          code: 'BOOTSTRAP_ERROR',
+          message: 'Unexpected error while registering your Karavali Field profile.',
+        });
+      }
+    },
+  );
+
+  // Phase 5.9 / 5.12: Verified server-side auth & organisation status (safe DTO — zero tokens/secrets)
+  app.get('/api/admin/auth-status', ...provisioningAuthChain, (req: AuthenticatedRequest, res: Response) => {
+    const actor = req.karavaliActor!;
+    res.status(200).json({
+      ok: true,
+      uid: actor.uid,
+      role: actor.role,
+      active: actor.active,
+      organizationId: actor.organizationId,
+      claimRolePresent: typeof req.firebaseToken?.role === 'string',
+      claimRole: req.firebaseToken?.role ?? null,
+    });
+  });
+
+  // Phase 5.9 / 5.12: Secure server-side Admin & team member provisioning (sets custom claims + admins/{uid} + users/{uid})
+  app.post(
+    '/api/admin/users/provision',
+    requireJsonContentType,
+    ...provisioningAuthChain,
+    requireKaravaliRole(['admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const result = await provisionOrganizationUser({
+          actor: req.karavaliActor!,
+          authProvisioner: getAuthProvisioner(),
+          dataReader: getProvisioningDataReader(),
+          payload: (req.body ?? {}) as ProvisionUserRequestPayload,
+        });
+        res.status(200).json(result);
+      } catch (err) {
+        if (err instanceof TrustedApiError) {
+          res.status(err.status).json({
+            ok: false,
+            code: err.code,
+            message: err.message,
+          });
+          return;
+        }
+        res.status(500).json({
+          ok: false,
+          code: 'PROVISIONING_ERROR',
+          message: 'Unexpected error while provisioning user account.',
+        });
+      }
+    },
+  );
+
+  return { getEnvStatus, getProvisioningStatus, getUserBootstrapStatus };
 }
 
 /**

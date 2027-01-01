@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 
 import { shutdownTrustedAdminApp } from './src/server/firebaseAdmin.ts';
+import { createFirebaseAuthHelperProxy } from './src/server/authProxy.ts';
 import { attachTrustedApiRoutes } from './src/server/trustedApp.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -32,6 +33,12 @@ function resolveProductionMode(): boolean {
 async function startServer() {
   const isProduction = resolveProductionMode();
   const app = express();
+
+  // Transparent Firebase Auth helper reverse proxy (`/__/auth/*` -> `https://karavali-feild-route.firebaseapp.com/__/auth/*`)
+  // Mounted BEFORE `attachTrustedApiRoutes` (`express.json()`) so raw request bytes, query strings,
+  // form-encoded POST bodies, and multi-valued Set-Cookie headers pass through unmodified.
+  app.use('/__/auth', createFirebaseAuthHelperProxy());
+
   const { getEnvStatus } = attachTrustedApiRoutes(app, {
     isFrontendReady: () => (!isProduction ? true : fs.existsSync(DIST_INDEX)),
   });
@@ -117,7 +124,7 @@ async function startServer() {
     try {
       const envStatus = getEnvStatus();
       console.log(
-        `Karavali Field server running at http://0.0.0.0:${port} [mode=${isProduction ? 'production' : 'development'}] [trustedPosting=${envStatus.enabled ? `emulator:${envStatus.projectId}` : `disabled:${envStatus.reasonCode}`}]`,
+        `Karavali Field server running at http://0.0.0.0:${port} [mode=${isProduction ? 'production' : 'development'}] [trustedPosting=${envStatus.enabled ? `${envStatus.mode}:${envStatus.projectId}` : `disabled:${envStatus.reasonCode}`}]`,
       );
     } catch {
       console.log(`Karavali Field server running at http://0.0.0.0:${port}`);

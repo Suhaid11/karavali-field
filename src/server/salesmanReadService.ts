@@ -29,6 +29,7 @@ import {
   type SalesmanStockReconciliationRow,
 } from '../utils/distributorOps.ts';
 import { getIndiaDateString } from '../utils/routes.ts';
+import { recordBelongsToOrganization } from '../utils/organization.ts';
 import type { KaravaliActor } from './authMiddleware.ts';
 import type { ServerDataReader } from './firebaseAdmin.ts';
 import { TrustedApiError } from './trustedPostingService.ts';
@@ -164,14 +165,22 @@ export async function getSalesmanCatalog(
     reader.getDoc<Warehouse>('warehouses', myWhId),
   ]);
 
+  const orgItems = items.filter((i) => recordBelongsToOrganization(i.organizationId, actor.organizationId));
+  const orgBalances = balances.filter((b) =>
+    recordBelongsToOrganization((b as { organizationId?: string }).organizationId, actor.organizationId),
+  );
+  const orgAccounts = accounts.filter((a) => recordBelongsToOrganization(a.organizationId, actor.organizationId));
+  const orgWarehouse =
+    warehouse && recordBelongsToOrganization(warehouse.organizationId, actor.organizationId) ? warehouse : null;
+
   const qtyByItem = new Map<string, number>();
-  for (const b of balances) {
+  for (const b of orgBalances) {
     if (b.warehouseId === myWhId) {
       qtyByItem.set(b.itemId, b.qtyOnHand);
     }
   }
 
-  const safeItems: SafeSalesmanCatalogItem[] = items
+  const safeItems: SafeSalesmanCatalogItem[] = orgItems
     .filter((i) => i.active)
     .map((i) => ({
       id: i.id,
@@ -192,7 +201,7 @@ export async function getSalesmanCatalog(
       availableQtyInMyWarehouse: qtyByItem.get(i.id) ?? 0,
     }));
 
-  const safeAccounts: SafeSalesmanAccount[] = accounts
+  const safeAccounts: SafeSalesmanAccount[] = orgAccounts
     .filter((a) => a.active)
     .map((a) => ({
       id: a.id,
@@ -204,8 +213,9 @@ export async function getSalesmanCatalog(
   return {
     ok: true as const,
     salesmanUid: targetUid,
-    warehouse: warehouse
-      ? { id: warehouse.id, name: warehouse.name, code: warehouse.code }
+    organizationId: actor.organizationId,
+    warehouse: orgWarehouse
+      ? { id: orgWarehouse.id, name: orgWarehouse.name, code: orgWarehouse.code }
       : null,
     policy: {
       maxSalesmanDiscountPct: settings?.maxSalesmanDiscountPct ?? 5,
@@ -237,8 +247,13 @@ export async function getSalesmanMyStock(
     reader.listCollection<StockMovement>('stockMovements', 3000),
   ]);
 
-  const ownBalances = balances.filter((b) => b.warehouseId === myWhId);
-  const itemMap = new Map(items.map((i) => [i.id, i]));
+  const orgItems = items.filter((i) => recordBelongsToOrganization(i.organizationId, actor.organizationId));
+  const ownBalances = balances.filter(
+    (b) =>
+      b.warehouseId === myWhId &&
+      recordBelongsToOrganization((b as { organizationId?: string }).organizationId, actor.organizationId),
+  );
+  const itemMap = new Map(orgItems.map((i) => [i.id, i]));
   const stockSummary = ownBalances.map((b) => {
     const it = itemMap.get(b.itemId);
     return {
@@ -253,7 +268,11 @@ export async function getSalesmanMyStock(
   });
 
   const ownMovementsRaw = movements
-    .filter((m) => m.warehouseId === myWhId)
+    .filter(
+      (m) =>
+        m.warehouseId === myWhId &&
+        recordBelongsToOrganization(m.organizationId, actor.organizationId),
+    )
     .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
   const safeMovements: SafeSalesmanMovement[] = ownMovementsRaw.slice(0, limit).map((m) => ({
@@ -271,8 +290,13 @@ export async function getSalesmanMyStock(
     createdAtMs: m.createdAtMs,
   }));
 
+  const orgWarehouse =
+    warehouse && recordBelongsToOrganization(warehouse.organizationId, actor.organizationId)
+      ? warehouse
+      : null;
+
   const reconciliation: SalesmanStockReconciliationRow[] = buildSalesmanStockReconciliation({
-    items,
+    items: orgItems,
     salesmanWarehouseId: myWhId,
     movements: ownMovementsRaw,
     date,
@@ -282,8 +306,8 @@ export async function getSalesmanMyStock(
     ok: true as const,
     salesmanUid: targetUid,
     date,
-    warehouse: warehouse
-      ? { id: warehouse.id, name: warehouse.name, code: warehouse.code }
+    warehouse: orgWarehouse
+      ? { id: orgWarehouse.id, name: orgWarehouse.name, code: orgWarehouse.code }
       : null,
     stock: stockSummary,
     movements: safeMovements,
@@ -310,6 +334,7 @@ export async function getSalesmanMySales(
 
   const ownDocs = allDocs
     .filter((d) => {
+      if (!recordBelongsToOrganization(d.organizationId, actor.organizationId)) return false;
       if (d.docType !== 'invoice' && d.docType !== 'credit_note') return false;
       if (d.status === 'draft') return false;
       const ownerUid = d.salesmanUid || d.createdByUid;
@@ -323,6 +348,7 @@ export async function getSalesmanMySales(
   const ownInvIds = new Set(ownDocs.filter((d) => d.docType === 'invoice').map((d) => d.id));
   const ownPayments = allPayments
     .filter((p) => {
+      if (!recordBelongsToOrganization(p.organizationId, actor.organizationId)) return false;
       if (p.direction !== 'in' || p.status !== 'posted') return false;
       const matchesOwnInv = p.allocations.some((a) => a.docKind === 'sales_invoice' && ownInvIds.has(a.docId));
       const createdByOwn = p.createdByUid === targetUid && matchesOwnInv;
@@ -406,12 +432,17 @@ export async function getSalesmanShopHistory(
     reader.listCollection<SalesDocument>('salesDocuments', 3000),
   ]);
 
+  const orgRoutes = routes.filter((r) => recordBelongsToOrganization(r.organizationId, actor.organizationId));
+  const orgShops = shops.filter((s) => recordBelongsToOrganization(s.organizationId, actor.organizationId));
+  const orgParties = parties.filter((p) => recordBelongsToOrganization(p.organizationId, actor.organizationId));
+  const orgDocs = docs.filter((d) => recordBelongsToOrganization(d.organizationId, actor.organizationId));
+
   const ownedRouteIds = new Set<string>(actor.assignedRouteIds ?? []);
-  for (const r of routes) {
+  for (const r of orgRoutes) {
     if (r.salesmanUid === targetUid) ownedRouteIds.add(r.id);
   }
 
-  const permittedShops = shops.filter(
+  const permittedShops = orgShops.filter(
     (s) => actor.role === 'admin' || (s.routeId && ownedRouteIds.has(s.routeId)) || s.createdByUid === targetUid,
   );
   const permittedShopIds = new Set(permittedShops.map((s) => s.id));
@@ -421,7 +452,7 @@ export async function getSalesmanShopHistory(
   }
 
   const partyByShopId = new Map<string, Party>();
-  for (const p of parties) {
+  for (const p of orgParties) {
     if (p.linkedShopId) partyByShopId.set(p.linkedShopId, p);
   }
 
@@ -431,7 +462,7 @@ export async function getSalesmanShopHistory(
 
   const summaries = filteredShops.map((shop) => {
     const linkedParty = partyByShopId.get(shop.id);
-    const shopDocs = docs.filter((d) => {
+    const shopDocs = orgDocs.filter((d) => {
       if (d.status === 'draft') return false;
       const ownerUid = d.salesmanUid || d.createdByUid;
       if (actor.role === 'salesman' && ownerUid !== targetUid) return false;
@@ -489,9 +520,16 @@ export async function getSalesmanDailySummary(
     reader.listCollection<PaymentRecord>('payments', 3000),
   ]);
 
+  const orgSalesDocuments = salesDocuments.filter((d) =>
+    recordBelongsToOrganization(d.organizationId, actor.organizationId),
+  );
+  const orgPayments = payments.filter((p) =>
+    recordBelongsToOrganization(p.organizationId, actor.organizationId),
+  );
+
   const report = buildDistributorSalesReport({
-    salesDocs: salesDocuments,
-    payments,
+    salesDocs: orgSalesDocuments,
+    payments: orgPayments,
     fromDate,
     toDate,
     salesmanUidFilter: targetUid,

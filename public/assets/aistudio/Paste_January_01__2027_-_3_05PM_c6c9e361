@@ -1,0 +1,682 @@
+**This screenshot shows a different failure stage from the original one.** The app has reached the Salesman interface: it displays “mohammed Suhaid”, the Sales and Stock navigation, and the invoice screen. So this particular screenshot is not showing a failed Google sign-in. It shows that the user has entered the app, but the app is warning that its cloud financial synchronisation is disabled.
+
+There are now two issues to investigate separately:
+
+1. **Repeated logout:** the app may be losing or invalidating the authenticated session, or its account/profile refresh logic may be incorrectly treating a temporary failure as a sign-out.
+2. **Cloud Sync Notice:** the application is deliberately showing local preview data because trusted server-side posting has not been deployed. This is not a Google login permission prompt, and granting a broader Firestore permission would not necessarily fix it.
+
+The visible banner explicitly says that GST billing and stock allocation sync are paused until trusted server-side posting is deployed. I would not remove that warning or enable unrestricted client-side financial writes just to make it disappear.
+
+## **What the screenshot tells us**
+
+There are three important clues:
+
+- **“mohammed Suhaid · No stock allocated yet”** — the Salesman interface has loaded, but it reports no allocated stock.
+- **“Local preview ledger is shown below for testing”** — the displayed sales figures and invoices are not necessarily live Firestore records.
+- **“Sync is paused until trusted server-side posting is deployed”** — the application has deliberately disabled cloud posting.
+
+The logout problem still needs to be traced. Firebase's normal web persistence is `LOCAL`, which should survive browser restarts. Firebase ID tokens last approximately one hour, but refresh tokens are used to obtain new ones; ordinary token renewal should not repeatedly log a user out.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+1
+
+
+
+There is another important concern: Firebase documents a specific redirect sign-in compatibility problem with browsers that restrict third-party storage, including Safari 16.1 and later. Since your application runs on an AI Studio hostname rather than Firebase Hosting, the redirect configuration needs to be checked carefully.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com
+
+
+
+## **Immediate fix prompt for Google AI Studio**
+
+This prompt addresses both problems together: **persistent login across devices and actual trusted Cloud Firestore synchronisation.**
+
+
+
+# KARAVALI FIELD — CRITICAL INCIDENT FIX
+
+## Persistent Authentication, iPhone Session Stability & Trusted Cloud Firestore Synchronisation
+
+Act as a senior Firebase Authentication architect, Firebase Admin SDK engineer, Firestore security engineer and React/Express production reliability engineer.
+
+Work directly in the existing Karavali Field project in Google AI Studio.
+
+This is an urgent production reliability task. I am experiencing repeated automatic logouts, inconsistent account recognition and disabled cloud synchronisation.
+
+I want you to research the current official Firebase documentation, investigate the actual codebase, identify the root causes and implement the necessary fixes.
+
+**Do not give me theoretical explanations or simply hide warning messages. Fix the actual underlying implementation.**
+
+# PART 1 — Understand the current incident
+
+Use the attached iPhone screenshot as evidence.
+
+The screenshot shows:
+
+- Published application: `karavali-field-route.ai.studio`
+- Salesman interface successfully rendered.
+- User displayed: `mohammed Suhaid`
+- Sales and Collections screen.
+- New GST Invoice action.
+- No stock allocated.
+- A yellow Cloud Sync Notice.
+
+The notice reads:
+
+"Salesman mobile GST billing & stock allocation sync to Cloud Firestore is paused until trusted server-side posting is deployed. Local preview ledger is shown below for testing; Admin cost fields are never displayed."
+
+This indicates that the application is currently displaying a local preview ledger rather than confirming that GST billing and stock allocation are being synchronised to Cloud Firestore.
+
+There are two separate incidents to resolve.
+
+**Incident A — Authentication**
+
+Users can sometimes sign in and access the application, but are subsequently logged out or redirected to the login/main page again.
+
+**Incident B — Cloud synchronisation**
+
+Salesman invoices, GST billing and stock allocation synchronisation are paused. The application displays a yellow notice and local preview data.
+
+Do not incorrectly treat these as the same problem.
+
+# PART 2 — Find the actual authentication failure
+
+Do not assume that Firebase is deleting users or that the Google sign-in operation itself is failing.
+
+The screenshot demonstrates that the Salesman interface can render. Investigate what happens before and after the apparent logout.
+
+## A. Audit the complete authentication flow
+
+Inspect:
+
+- `src/firebase.ts`
+- `src/App.tsx`
+- `src/utils/authFlow.ts`
+- All authentication contexts and hooks.
+- Firebase initialisation.
+- `getAuth()` and `initializeAuth()`.
+- `onAuthStateChanged()`.
+- `onIdTokenChanged()`.
+- `getRedirectResult()`.
+- Google popup and redirect logic.
+- All protected route guards.
+- User-bootstrap functions.
+- User-profile loading and role resolution.
+- Backend authentication middleware.
+- Any service worker or application lifecycle logic affecting startup.
+
+Search the entire codebase for:
+
+- `signOut(`
+- `deleteUser(`
+- `revokeRefreshTokens(`
+- `disableUser(`
+- `browserLocalPersistence`
+- `browserSessionPersistence`
+- `inMemoryPersistence`
+- `setPersistence(`
+- All redirects to `/` and `/login`.
+- All error handlers that clear authentication state.
+
+Find every place where the application can accidentally sign out a user.
+
+## B. Instrument the authentication lifecycle
+
+Implement safe diagnostic logging.
+
+Record:
+
+- Firebase Auth initialisation completed.
+- Firebase project ID and app origin.
+- Authentication state listener events.
+- Current UID (masked in production diagnostic output).
+- Whether `currentUser` exists.
+- The configured persistence type.
+- Profile loading started/completed/failed.
+- Role resolution result.
+- Token refresh started/completed/failed.
+- API authentication response status.
+- Every explicit application sign-out action and its source/reason.
+- Browser visibility and page lifecycle events where useful.
+
+Do not log passwords, OAuth credentials, ID tokens, refresh tokens, session cookies or private financial data.
+
+The objective is to answer one question conclusively:
+
+**When a user reports being logged out, has Firebase actually signed them out, or has the application merely redirected them away from the authenticated interface?**
+
+These are different failure conditions and require different fixes.
+
+## C. Fix Firebase Auth persistence
+
+Inspect the actual persistence configuration.
+
+For a normal personal device, configure the intended durable browser persistence explicitly where appropriate:
+
+`browserLocalPersistence`
+
+Ensure:
+
+1. Persistence is established and awaited before starting Google sign-in.
+2. The existing authenticated user does not lose their session during app initialisation.
+3. Account switching does not reuse stale user state.
+4. Auth listeners are not registered repeatedly.
+5. A temporary Firestore failure does not clear the Firebase session.
+6. A missing profile does not clear the Firebase session.
+7. A pending, suspended or rejected account is shown its correct status screen rather than being automatically signed out.
+8. A failed backend request does not automatically call `signOut(auth)`.
+
+If local storage persistence is unavailable on a browser, implement a deliberate and tested fallback to session persistence rather than silently using in-memory persistence.
+
+Do not choose `NONE` or `inMemoryPersistence` for ordinary production users.
+
+Do not assume a specific persistence mode is causing the incident. Prove it using actual diagnostics.
+
+## D. Fix token refresh and session validation
+
+Firebase client ID tokens naturally expire and refresh.
+
+Check that the backend does not incorrectly interpret an expired client token, temporary API error, failed Firestore read, missing role claim or profile-loading delay as a reason to clear the browser's Firebase authentication session.
+
+Use Firebase Admin SDK token verification correctly.
+
+Handle these conditions separately:
+
+- Invalid ID token.
+- Expired token that can be refreshed.
+- Revoked session.
+- Disabled or deleted Auth account.
+- Pending profile.
+- Missing profile.
+- Suspended profile.
+- Missing or invalid role.
+- Network timeout.
+- Firestore permission denied.
+- Backend unavailable.
+
+Only require genuine reauthentication when the underlying Firebase session is genuinely invalid or revoked.
+
+For suspended or pending accounts, retain the authenticated session while showing the appropriate blocked/status screen. The server must still deny protected business operations.
+
+Never hide these failures by redirecting to `/`.
+
+## E. Investigate iPhone Safari and PWA compatibility
+
+The attached screenshot is from an iPhone.
+
+Specifically reproduce the application using:
+
+- iPhone Safari.
+- An installed home-screen/PWA-style launch, where supported.
+- Desktop Chrome.
+- Chrome Incognito.
+- Two different Google accounts.
+
+Inspect the configured Firebase `authDomain` and published application origin.
+
+The published origin is:
+
+`https://karavali-field-route.ai.studio`
+
+Determine whether Google sign-in uses popup or redirect on each browser.
+
+Research the current Firebase redirect best practices.
+
+Official reference:
+
+[https://firebase.google.com/docs/auth/web/redirect-best-practices](https://firebase.google.com/docs/auth/web/redirect-best-practices)
+
+Firebase documents that redirect authentication can fail when cross-origin storage is blocked. Since this application is hosted outside Firebase Hosting, do not assume that changing `authDomain` to the application hostname will solve it.
+
+If using a same-origin authentication helper, implement a valid transparent `/__/auth/` reverse proxy and the necessary OAuth redirect configuration. Verify the actual server supports it.
+
+Otherwise, use a supported sign-in strategy that works on the target device.
+
+Do not blindly change Firebase project configuration.
+
+# PART 3 — Eliminate authentication and account-state confusion
+
+All users must be allowed to authenticate using Google.
+
+Authentication must not depend on whether the account is already an Admin or approved Salesman.
+
+Required flow:
+
+`Google Authentication → Verified Identity → Account/Profile Resolution → Pending Access or Authorised Dashboard`
+
+The application must never treat a successfully authenticated but not-yet-authorised user as logged out.
+
+Expected behaviour:
+
+| User state                  | Behaviour                          |
+| --------------------------- | ---------------------------------- |
+| Active Admin                | Admin dashboard                    |
+| Active Salesman             | Salesman dashboard                 |
+| New Google account          | Pending Access                     |
+| Pending account             | Pending Access                     |
+| Suspended account           | Suspended screen                   |
+| Rejected account            | Access denied                      |
+| Missing profile             | Recoverable registration screen    |
+| Temporary Firestore failure | Retry screen, remain authenticated |
+
+Do not automatically grant Admin or active Salesman privileges.
+
+Preserve the established equal-Admin organisation model and organisation isolation.
+
+# PART 4 — Investigate the yellow Cloud Sync Notice
+
+Find the exact source of this warning by searching the codebase for:
+
+`Salesman mobile GST billing & stock allocation sync to Cloud Firestore is paused`
+
+Identify:
+
+1. The component displaying the banner.
+2. The condition that causes it to display.
+3. The environment variable or feature flag controlling it.
+4. The repository currently being used.
+5. Whether the screen is using `PreviewBusinessRepository`.
+6. Whether `FirestoreBusinessRepository` is configured and reachable.
+7. Whether the trusted posting server endpoints exist.
+8. Whether these endpoints are deployed and enabled.
+9. Whether authentication middleware is rejecting requests.
+10. Whether Firestore rules or server IAM are preventing the operations.
+
+Inspect the existing configuration:
+
+`KARAVALI_TRUSTED_POST_MODE=live_disabled`
+
+Also inspect:
+
+`karavali_biz_env_mode`
+
+Determine the actual relationship between these settings and the warning.
+
+Do not simply remove the notice.
+
+Do not tell me that cloud sync is enabled until actual Firestore reads and writes have been verified.
+
+# PART 5 — Implement trusted cloud posting properly
+
+The goal is to make Salesman GST billing and stock allocation genuinely synchronise with Cloud Firestore.
+
+Use the existing architecture:
+
+- React and TypeScript.
+- Express backend.
+- Firebase Authentication.
+- Firebase Admin SDK.
+- Cloud Firestore.
+- Existing BusinessRepository abstraction.
+- Existing PreviewBusinessRepository.
+- Existing FirestoreBusinessRepository.
+- Existing offline queue v2.
+
+Do not introduce another backend or duplicate the financial ledger.
+
+## A. Secure server-side posting
+
+Implement or complete the existing trusted posting endpoints.
+
+The application must not allow Salesmen to directly write financial postings into sensitive Firestore collections merely because they are signed in.
+
+Every posting request must:
+
+1. Verify the Firebase ID token.
+2. Resolve the actual UID from the verified token.
+3. Verify the active user profile.
+4. Verify the organisation ID.
+5. Confirm the user's role and account status.
+6. Validate the request schema.
+7. Verify assigned stock and shop permissions.
+8. Recalculate sensitive financial values on the server.
+9. Record an audit trail.
+10. Commit using the correct Firestore transaction strategy.
+
+Do not trust amounts, tax calculations, stock quantities, organisation IDs, roles or invoice totals supplied by the browser.
+
+The Firebase Admin SDK bypasses Firestore Security Rules. Therefore, every privileged backend operation must independently enforce its own authorisation and rely on appropriately restricted Google Cloud IAM. See:
+
+[https://firebase.google.com/docs/firestore/security/rules-conditions](https://firebase.google.com/docs/firestore/security/rules-conditions)
+
+## B. GST invoice posting
+
+Reuse the existing Karavali Field invoice, accounting and stock services.
+
+Implement a secure posting flow that handles the existing schema correctly.
+
+Validate:
+
+- Invoice ownership and organisation.
+- Assigned Salesman.
+- Customer/shop.
+- Product and quantity.
+- Authoritative product pricing.
+- GST calculations.
+- Discounts.
+- Stock availability.
+- Payment method.
+- Cash, UPI/bank and credit values.
+- Outstanding balance.
+- Invoice numbering.
+- Stock movement.
+- Corresponding ledger entries.
+
+Do not create a second accounting engine.
+
+Use the existing moving weighted average and inventory model where applicable.
+
+Never expose Admin purchase-cost or margin fields to Salesmen.
+
+## C. Stock allocation synchronisation
+
+Implement secure stock allocation between authorised Admins and Salesman van stock.
+
+Requirements:
+
+- An Admin can allocate stock to an authorised Salesman.
+- The server validates available warehouse stock.
+- Stock allocation is written to Firestore.
+- Warehouse stock decreases correctly.
+- Salesman stock increases correctly.
+- Allocation is recorded in the audit trail.
+- An unauthorised Salesman cannot allocate stock to themselves.
+- A Salesman can view their own allocated stock.
+- Admins can view organisation-wide allocations.
+- Returns and stock adjustments use the existing trusted business logic.
+
+Do not fabricate stock when no stock has been allocated.
+
+If a Salesman has no stock, display an accurate no-stock state.
+
+## D. Prevent duplicate invoices and stock changes
+
+Implement idempotency.
+
+Each invoice submission and stock allocation must have a stable unique operation ID.
+
+If the network drops after the server commits, retrying must return the existing result rather than create a second invoice or deduct stock again.
+
+Use Firestore transactions for operations requiring multiple related reads/writes.
+
+Verify transaction retry and concurrent posting behaviour.
+
+Official reference:
+
+[https://firebase.google.com/docs/firestore/manage-data/transactions](https://firebase.google.com/docs/firestore/manage-data/transactions)
+
+## E. Offline support
+
+Preserve the existing offline queue v2.
+
+When offline:
+
+- Allow a draft to be created locally.
+- Clearly mark it as awaiting cloud synchronisation.
+- Do not display it as a completed or officially posted invoice.
+- Do not deduct authoritative cloud stock locally as though it were committed.
+- Retry safely when connectivity returns.
+- Use idempotency keys to prevent duplicates.
+
+The UI must distinguish:
+
+- Local draft.
+- Awaiting synchronisation.
+- Synchronising.
+- Successfully synced.
+- Rejected.
+- Failed; retry available.
+
+Only mark an invoice as synced or posted after server confirmation.
+
+Do not upload old local preview ledger entries automatically. Inventory and financial records must not be silently imported from preview storage.
+
+# PART 6 — Fix the Cloud Sync Notice and screen state
+
+After implementing and verifying actual sync:
+
+Replace the generic yellow notice with a genuine sync status.
+
+When trusted cloud posting is disabled, explain the exact reason.
+
+When cloud sync is working, show a normal sync indicator rather than a permanent warning.
+
+The message must reflect actual backend health and the current user's connectivity and posting state.
+
+Do not hide a failed sync by changing a frontend Boolean.
+
+The following must all be true before displaying a successful cloud-sync state:
+
+1. Correct Firestore project is active.
+2. Correct repository is selected.
+3. User authentication is valid.
+4. Backend authentication passes.
+5. User organisation and role checks pass.
+6. Test invoice posting succeeds.
+7. Stock allocation succeeds.
+8. Resulting Firestore records are verified.
+9. Retry does not create duplicates.
+10. Reloading the app reads the committed data back from Firestore.
+
+# PART 7 — Safety and project configuration
+
+Preserve the existing project boundaries:
+
+| Purpose                     | Firebase project        |
+| --------------------------- | ----------------------- |
+| Emulator and CI             | `demo-karavali-feild`   |
+| Intended live application   | `karavali-feild-route`  |
+| Previous project, read-only | `karavali-feild`        |
+| Forbidden project           | `kinetic-surface-v4flp` |
+
+Do not switch Firebase project IDs.
+
+Do not delete more account records or Firestore collections.
+
+Do not erase existing application storage.
+
+Preserve:
+
+- `beatadda_*` storage keys.
+- The 16 `beatadda_preview_biz_*` keys.
+- `karavali_biz_env_mode`.
+- Existing database schema and migration compatibility.
+- Existing accounting and inventory logic.
+- Existing user roles and organisation security.
+- Existing Admin cost-field protection.
+
+Keep financial posting fail-closed until the new implementation has passed all required tests.
+
+Do not enable unrestricted client writes.
+
+Do not modify live Firebase rules, IAM, Cloud Run settings, environment flags or production data without presenting the exact change and obtaining my approval.
+
+Do not modify the previous project or the forbidden project.
+
+# PART 8 — Official research required
+
+Before finalising the solution, research the current Firebase documentation and use it to validate the design.
+
+Read:
+
+1. Authentication persistence:\
+   [https://firebase.google.com/docs/auth/web/auth-state-persistence](https://firebase.google.com/docs/auth/web/auth-state-persistence)
+2. Redirect authentication and third-party storage:\
+   [https://firebase.google.com/docs/auth/web/redirect-best-practices](https://firebase.google.com/docs/auth/web/redirect-best-practices)
+3. Firebase ID-token verification:\
+   [https://firebase.google.com/docs/auth/admin/verify-id-tokens](https://firebase.google.com/docs/auth/admin/verify-id-tokens)
+4. Firebase session revocation:\
+   [https://firebase.google.com/docs/auth/admin/manage-sessions](https://firebase.google.com/docs/auth/admin/manage-sessions)
+5. Firestore security rules:\
+   [https://firebase.google.com/docs/firestore/security/rules-conditions](https://firebase.google.com/docs/firestore/security/rules-conditions)
+6. Firestore offline persistence:\
+   [https://firebase.google.com/docs/firestore/manage-data/enable-offline](https://firebase.google.com/docs/firestore/manage-data/enable-offline)
+7. Firestore transactions:\
+   [https://firebase.google.com/docs/firestore/manage-data/transactions](https://firebase.google.com/docs/firestore/manage-data/transactions)
+8. Callable Firebase functions and authenticated requests:\
+   [https://firebase.google.com/docs/functions/callable](https://firebase.google.com/docs/functions/callable)
+
+Compare the current code against the current documentation.
+
+Do not blindly copy a generic Firebase example into the existing architecture.
+
+# PART 9 — Testing and certification
+
+Run all existing tests and add the missing tests.
+
+## Authentication tests
+
+Test at least:
+
+- Two different Google accounts.
+- Existing Admin account.
+- Active Salesman.
+- Pending user.
+- Suspended user.
+- Rejected user.
+- Missing profile.
+- Account switching.
+- Page refresh.
+- Browser close and reopen.
+- Safari foreground/background.
+- iPhone Safari.
+- Installed PWA where available.
+- Expired and refreshed ID token.
+- Temporary backend outage.
+- Temporary Firestore permission denied.
+- Explicit user sign-out.
+- Revoked session.
+
+Verify that the app does not accidentally call signOut during ordinary profile or backend errors.
+
+## Cloud sync tests
+
+Test:
+
+- GST invoice posting.
+- Multiple invoice line items.
+- Cash collection.
+- UPI collection.
+- Credit transaction.
+- GST calculations.
+- Stock deduction.
+- Admin stock allocation.
+- Salesman stock view.
+- Stock return.
+- Duplicate retry.
+- Network interruption.
+- Reconnection and queue recovery.
+- Concurrent invoice submissions.
+- Cross-organisation rejection.
+- Unauthorized posting rejection.
+- Admin cost-field protection.
+
+## Device tests
+
+Use actual mobile browsers where available.
+
+The iPhone test must include:
+
+1. Sign in.
+2. Close and reopen the application.
+3. Switch to another application.
+4. Return to Karavali Field.
+5. Refresh.
+6. Sign out deliberately.
+7. Sign in again.
+8. Verify that the same account is restored when it should be.
+
+Do not claim physical iPhone or Android testing based only on Chromium simulation.
+
+# PART 10 — Required implementation report
+
+At the end, give me:
+
+**A. Root cause of repeated logout**
+
+Identify the exact function or condition responsible, or clearly state if the issue was not reproduced.
+
+Explain whether Firebase Auth was actually signing out or whether the application was only redirecting.
+
+**B. Root cause of the yellow notice**
+
+Identify the exact component, environment variable, feature flag or unavailable backend endpoint causing it.
+
+Tell me whether the cloud sync warning is expected based on the existing `live_disabled` configuration.
+
+**C. Changes implemented**
+
+List all modified files and their purposes.
+
+**D. Tests**
+
+Report exact commands and actual results with PASS, FAIL or BLOCKED.
+
+**E. Cloud synchronisation verification**
+
+Tell me whether a real test invoice and stock allocation were written to the intended Firestore project and read back successfully.
+
+Do not call a local preview operation a successful cloud write.
+
+**F. Production configuration guide**
+
+Give me the exact environment variables, Firebase Console settings and deployment steps required.
+
+Distinguish code implementation from live deployment.
+
+**G. Owner actions**
+
+Tell me which exact steps need my approval and give the precise commands.
+
+# FINAL ACCEPTANCE CONDITION
+
+The job is not complete merely because the login page works.
+
+It is complete only when:
+
+1. All valid Google accounts can authenticate.
+2. User sessions remain stable across normal reloads and mobile app lifecycle changes.
+3. Missing profiles and permission errors no longer cause accidental sign-outs.
+4. The correct Admin or Salesman interface opens.
+5. GST invoices genuinely synchronise to Cloud Firestore through trusted server-side posting.
+6. Stock allocations genuinely synchronise.
+7. Duplicate invoices and stock changes are prevented.
+8. Offline drafts are handled safely.
+9. The yellow banner reflects real synchronisation status.
+10. All security and regression tests pass.
+
+Start by auditing the existing source and tracing the actual logout event.
+
+Then inspect the exact Cloud Sync Notice condition.
+
+Fix the root causes in the existing codebase. Do not redesign the application, wipe data, or begin unrelated phases.
+
+Do not report success until the evidence supports it.
+
+
+
+## **One important thing before using the app**
+
+The yellow notice means that **GST invoices and stock allocation are currently in preview mode according to the screen itself**. Do not treat an invoice shown there as a confirmed cloud-posted invoice.
+
+Also, enabling Cloud Firestore access through broad security rules is not the solution. Firebase's server-side libraries bypass Firestore Rules, so the trusted Express backend must validate every operation itself.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+1
+
+
+
+The relevant Firebase documentation is linked below for reference:
+
+- [Authentication persistence](https://firebase.google.com/docs/auth/web/auth-state-persistence?utm_source=chatgpt.com)
+- [Redirect sign-in on Safari and browsers restricting third-party storage](https://firebase.google.com/docs/auth/web/redirect-best-practices?utm_source=chatgpt.com)
+- [Firebase session management and token revocation](https://firebase.google.com/docs/auth/admin/manage-sessions?utm_source=chatgpt.com)
+- [Firestore offline persistence](https://firebase.google.com/docs/firestore/manage-data/enable-offline?utm_source=chatgpt.com)
+- [Firestore transactions](https://firebase.google.com/docs/firestore/manage-data/transactions?utm_source=chatgpt.com)
+
+**My recommendation:** have AI Studio fix and test both systems, but do not let it simply turn on `KARAVALI_TRUSTED_POST_MODE=live_enabled` or deploy financial posting without showing you the completed security and transaction tests first.

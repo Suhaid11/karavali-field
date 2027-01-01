@@ -1,0 +1,1978 @@
+**This works.** The correct implementation is a single shared organisation with two distinct roles: multiple equally privileged Admins and Admin-approved Salesmen. Admins share the same database and administrative capabilities; Salesmen use a separate field-operations interface with permissions controlled by their assigned routes, stock and responsibilities.
+
+There must be **no shop approval workflow**. Once an Admin or an approved Salesman creates a valid shop, it becomes active immediately.
+
+The prompt below also includes Google Maps navigation using existing OpenStreetMap coordinates, the outstanding Phase 5.11 production gates, and a proper verification process. It does not confuse Admin provisioning with enabling the financial posting backend.
+
+The key business rule is that **Admin approval applies to Salesman accounts, not shop creation**. Every approved Admin has equal authority, while every approved Salesman gets a separate operational interface.
+
+Use this as the next development milestone.
+
+
+
+Phase 5.12
+
+**Multi-Admin & Salesman Management, Team Approval, Google Maps Navigation and Production Readiness**
+
+
+
+
+
+# KARAVALI FIELD — PHASE 5.12
+
+## MULTI-ADMIN ORGANISATION MANAGEMENT, SALESMAN APPROVAL & FIELD OPERATIONS, GOOGLE MAPS NAVIGATION AND LIVE SYSTEM READINESS
+
+You are continuing development of the existing Karavali Field application.
+
+This is a major implementation and integration phase.
+
+The owner has clarified the actual business model. Implement exactly this structure:
+
+**ONE DISTRIBUTOR ORGANISATION**
+
+- Multiple Admin accounts.
+- Every active Admin has equal administrative permissions.
+- At least 10 Salesmen must be supported, with capacity to grow beyond 10.
+- Every Salesman must be approved by an Admin before becoming operational.
+- Salesmen and Admins have separate interfaces and responsibilities.
+- Shops can be created by either an Admin or an approved Salesman.
+- Shop creation never requires Admin approval.
+- Every newly created valid shop becomes active immediately.
+- OpenStreetMap remains the in-app mapping system.
+- Google Maps handles external turn-by-turn navigation using coordinates already stored in Firestore.
+
+Do not interpret these as separate databases or separate organisations.
+
+All Admins and Salesmen belong to the same distributor organisation and share the appropriate Firestore records.
+
+Do not create an owner-versus-admin hierarchy for ordinary business operations.
+
+Do not give Salesmen Admin privileges.
+
+Do not introduce another backend or replace Firebase.
+
+---
+
+# 1. EXISTING PROJECT BASELINE — PRESERVE IT
+
+Product:
+
+Karavali Field
+
+Tagline:
+
+Every galli. Every rupee.
+
+Existing technology:
+
+- React 19
+- TypeScript
+- Vite 8
+- Express
+- Firebase Authentication
+- Cloud Firestore
+- Firebase Admin SDK
+- MapLibre GL JS
+- OpenFreeMap
+- OpenStreetMap
+- Apache ECharts
+- xlsx
+- PWA
+- English, Kannada and Hindi translations
+
+Existing architecture:
+
+- BusinessRepository
+- PreviewBusinessRepository
+- FirestoreBusinessRepository
+- Browser-safe trusted API client
+- Server-only Firebase Admin SDK
+- Existing organisation membership module
+- Existing custom offline queue v2
+- Existing shop, route, visit and sales workflows
+- Existing Business Suite
+- Existing accounting and inventory domain engines
+- Existing moving weighted average stock calculations
+- Existing trusted posting transaction engine
+- Existing System Diagnostics panel
+
+Do not rewrite or replace working architecture.
+
+Do not introduce:
+
+- Supabase
+- PostgreSQL
+- ERPNext
+- Frappe
+- Another backend
+- A second stock ledger
+- A duplicate accounting engine
+- A paid mapping service
+- Google Maps JavaScript API
+- Google Maps SDK
+- Google Places API
+- Google Directions API
+
+Preserve every existing feature unless a change is explicitly required by this phase.
+
+Preserve:
+
+- All `beatadda_*` local storage keys.
+- All 16 `beatadda_preview_biz_*` keys.
+- `karavali_biz_env_mode`.
+- Existing Firebase document identities.
+- Existing migration logic.
+- Existing offline queue v2.
+- Existing translations.
+- Existing URL structure where practical.
+
+---
+
+# 2. FIREBASE PROJECT AND ENVIRONMENT SAFETY
+
+There are four Firebase projects.
+
+| Project ID              | Purpose                           | Permission                  |
+| ----------------------- | --------------------------------- | --------------------------- |
+| `demo-karavali-feild`   | Local Auth and Firestore Emulator | Test only                   |
+| `karavali-feild-route`  | Intended live application         | Owner-authorised operations |
+| `karavali-feild`        | Previous live project             | Read-only inventory only    |
+| `kinetic-surface-v4flp` | Forbidden project                 | Never use                   |
+
+Primary published domain:
+
+`karavali-field-route.ai.studio`
+
+Intended browser Firebase project:
+
+`karavali-feild-route`
+
+Keep the following settings:
+
+```
+KARAVALI_EMULATOR_PROJECT_ID=demo-karavali-feild
+EMO_PROJECT_ID=demo-karavali-feild
+KARAVALI_TRUSTED_POST_MODE=live_disabled
+```
+
+Do not point Emulator tests at a live project.
+
+Do not migrate production users or records without the required verification.
+
+Do not enable live financial posting during Phase 5.12.
+
+Do not deploy or mutate live Firebase resources without explicit owner approval.
+
+## Phase 5.11 environment limitations
+
+The last report recorded:
+
+- Node.js 22.24.0.
+- Firebase CLI 15.39.0.
+- JDK 25+ unavailable in the execution container.
+- No Google Cloud ADC credentials in the execution container.
+- No local Git repository in the workspace.
+
+Phase 5.11 local verification:
+
+- 139/139 unit tests passed.
+- TypeScript checking passed.
+- Vite build passed.
+- Rules lint passed.
+- Real Firebase Auth Emulator passed.
+- Playwright browser tests passed.
+- Firestore Emulator certification remained blocked by NO_JAVA.
+- Live project inventory remained blocked by NO_AUTHORIZED_CREDENTIALS.
+- Live Admin provisioning, deployment and physical device tests were not executed.
+
+Do not report those unfinished tests as completed.
+
+Use the existing GitHub Actions CI workflow with JDK 25+ if local Java is unavailable.
+
+If live cloud authentication is unavailable, finish all local code work and produce the required owner-run deployment instructions.
+
+---
+
+# 3. THE AUTHORITATIVE ORGANISATION MODEL
+
+There is ONE organisation:
+
+`org_karavali_default`
+
+Use the existing canonical organisation resolver and exact document structure.
+
+Do not create a new organisation for every Admin or Salesman.
+
+The organisation contains:
+
+- Multiple Admin users.
+- Multiple Salesman users.
+- Shared shops.
+- Shared routes.
+- Shared products.
+- Shared warehouses.
+- Shared business data.
+- Shared operational records.
+- Organisation-level reporting.
+
+Conceptually:
+
+```
+KARAVALI FIELD
+|
+|-- ONE DISTRIBUTOR ORGANISATION
+|   |
+|   |-- organizationId: org_karavali_default
+|   |
+|   |-- ADMINS
+|   |   |-- Admin A
+|   |   |-- Admin B
+|   |   |-- Admin C
+|   |   |-- Admin D
+|   |
+|   |-- SALESMEN
+|   |   |-- Salesman 1
+|   |   |-- Salesman 2
+|   |   |-- Salesman 3
+|   |   |-- ...
+|   |   |-- Salesman 10+
+|   |
+|   |-- SHARED DATA
+|       |-- Shops
+|       |-- Routes
+|       |-- Products
+|       |-- Warehouses
+|       |-- Customers
+|       |-- Suppliers
+|       |-- Sales
+|       |-- Business Suite
+|       |-- Reports
+|       |-- Accounting
+```
+
+The organisation is the data-sharing boundary.
+
+`createdByUid` identifies who created an item.
+
+It does NOT determine which Admin can view or manage it.
+
+Admin A must see records created by Admin B and Salesmen.
+
+Admin B must see records created by Admin A and Salesmen.
+
+Do not use the initial Admin UID as a permanent access key.
+
+---
+
+# 4. WORKSTREAM A — MULTIPLE EQUAL ADMIN ACCOUNTS
+
+This is one of the primary deliverables.
+
+The application must support multiple Admin accounts in the SAME organisation.
+
+All active Admins must have the same authority for ordinary distributor operations.
+
+There must be no distinction between:
+
+- Founder Admin.
+- First Admin.
+- Owner Admin.
+- Secondary Admin.
+- Regular Admin.
+
+The application should use one effective role:
+
+`admin`
+
+Organisation membership is handled through `organizationId`.
+
+## 4.1 Admin permissions
+
+Every active Admin must have access to ALL organisation-level functionality.
+
+### Field Operations
+
+- All shops.
+- All shop details.
+- All shop photographs.
+- All shop histories.
+- All routes.
+- All route stops.
+- All visits.
+- All Salesmen.
+- All assigned route information.
+- All sale entries.
+- All Daily Closeouts.
+- Organisation-wide field reports.
+- Shop and visit history.
+
+### Team Management
+
+- Add Salesmen.
+- Review Salesman registrations.
+- Approve Salesmen.
+- Reject Salesman applications.
+- Activate and deactivate Salesmen.
+- Assign routes.
+- Change route assignments.
+- Allocate van stock through the existing workflow.
+- View Salesman operational reports.
+- Grant Admin role to another existing eligible user.
+- Revoke Admin role from another user.
+- View team history and audit logs.
+
+### Master Data
+
+- Products.
+- Customers and parties.
+- Suppliers.
+- Warehouses.
+- Business profile.
+- Business settings.
+- Shared organisation configuration.
+
+### Inventory
+
+- Central Warehouse stock.
+- Every Salesman's van stock.
+- Stock transfers.
+- Stock allocations.
+- Stock returns.
+- Stock adjustments.
+- Inventory movement history.
+- Moving Weighted Average valuation.
+- Inventory reports.
+
+### Business Suite
+
+Both Admins must have the same access to:
+
+- Quotations.
+- Estimates.
+- Proforma documents.
+- Sales invoices.
+- Credit notes.
+- Purchase bills.
+- Debit notes.
+- Payments.
+- Expenses.
+- Other income.
+- Cash and bank accounts.
+- Cash and bank transfers.
+- Chart of Accounts.
+- Journals.
+- Trial Balance.
+- Profit and Loss.
+- Balance Sheet.
+- Cash Flow.
+- GST reports.
+- HSN/SAC reports.
+- Business analytics.
+
+### Administration
+
+Both Admins can:
+
+- Access System Diagnostics.
+- Manage the same organisation.
+- Provision Admins.
+- Manage Salesmen.
+- Manage routes.
+- Manage products.
+- Manage shops.
+- Manage warehouses.
+- Configure authorised business settings.
+- View audit history.
+
+Do not conditionally hide these features from the second Admin.
+
+## 4.2 Admin UI parity
+
+Inspect every role-based conditional in:
+
+- `src/App.tsx`
+- `src/components/`
+- `src/components/SettingsView.tsx`
+- `src/components/TeamView.tsx`
+- Business Suite components.
+- Route administration components.
+- Shop administration components.
+
+Search for:
+
+- `ownerUid`
+- `isOwner`
+- `createdByUid`
+- `firstAdminUid`
+- `primaryAdmin`
+- Email-specific permissions.
+- UID-specific permissions.
+- Hidden first-Admin conditions.
+- Feature flags limited to the original Admin.
+
+Remove any unintended restriction that makes the original Admin more privileged than another properly authorised Admin.
+
+Both Admin accounts must have:
+
+- Identical module navigation.
+- Identical dashboards.
+- Identical organisation data access.
+- Identical team management controls.
+- Identical authorised business actions.
+- Identical system diagnostics.
+- Identical reporting access.
+
+Do not delete `createdByUid`; retain it for audit purposes.
+
+## 4.3 Shared organisation data
+
+Every active Admin in the same organisation must be able to:
+
+- See every organisation shop.
+- See every route.
+- View every Salesman.
+- View all visits.
+- View all organisation-level sales.
+- View the same master data.
+- Access the same business records.
+- Access organisation-wide reports.
+
+Queries must use:
+
+```
+where("organizationId", "==", organizationId)
+```
+
+where required by the existing security rules.
+
+Do not use `createdByUid == currentUser.uid` for organisation-wide Admin lists.
+
+Remember:
+
+**Firestore security rules are not filters.**
+
+The actual query must satisfy the conditions in the rule.
+
+Do not weaken Firestore rules to hide an incorrect query.
+
+Official reference:\
+[https://firebase.google.com/docs/firestore/security/rules-query](https://firebase.google.com/docs/firestore/security/rules-query)
+
+## 4.4 Admin provisioning
+
+The application must support adding another Admin through the Team Management interface.
+
+The normal workflow:
+
+1. An authorised active Admin opens Team Management.
+2. Selects an existing eligible user.
+3. Clicks Make Admin.
+4. Confirms the exact intended user.
+5. The server validates the current Admin.
+6. The server confirms target identity and organisation.
+7. The server assigns the Admin role.
+8. The server synchronises the `users/{uid}` record.
+9. The server synchronises the `admins/{uid}` record.
+10. The target user refreshes the ID token.
+11. The target gains full Admin access.
+
+Required custom claims:
+
+```
+{
+  "role": "admin",
+  "organizationId": "org_karavali_default"
+}
+```
+
+Preserve unrelated custom claims.
+
+Important: Firebase `setCustomUserClaims()` replaces the complete custom-claims object. Merge existing valid claims before writing the new values.
+
+Use the existing:
+
+- `src/server/adminProvisioningService.ts`
+- `POST /api/admin/users/provision`
+- `scripts/provision-live-admins.mjs`
+
+Do not duplicate provisioning logic.
+
+The browser must never grant itself Admin privileges by directly editing `users/{uid}`.
+
+Require:
+
+- Valid authenticated Admin token.
+- Active `admins/{uid}` document.
+- Active `users/{uid}` document.
+- Matching organisation ID.
+- Existing target Firebase Auth user.
+- Correct target UID.
+- Active account.
+
+The server derives the actor UID from the verified token.
+
+Never trust a request-body `actorUid`.
+
+## 4.5 Equal Admin authority and anti-lockout
+
+Every Admin is equal for ordinary operations.
+
+There is no permanent owner hierarchy.
+
+However:
+
+- A user cannot promote themselves.
+- A user cannot change their own organisation.
+- An account cannot remove every remaining active Admin.
+- The last active Admin cannot accidentally deactivate themselves.
+- All Admin role changes are logged.
+- All provisioning actions are auditable.
+- Demotion or deactivation immediately updates authoritative role records.
+- Refresh-token revocation is used where appropriate for security-sensitive revocation.
+
+Every active Admin can manage other Admin accounts, subject to preserving at least one active Admin.
+
+## 4.6 Initial Admin bootstrap
+
+A brand-new organisation may not yet have any active Admin capable of provisioning another Admin.
+
+Use the existing controlled owner-authorised provisioning CLI for initial bootstrap.
+
+The CLI:
+
+`scripts/provision-live-admins.mjs`
+
+must remain:
+
+- Dry-run by default.
+- Explicit project locked to `karavali-feild-route`.
+- UID-based.
+- Claim-preserving.
+- Auditable.
+- Safe against accidental self-bootstrap.
+- Protected from the forbidden project.
+
+Do not invent a first-Admin public endpoint.
+
+Once at least one Admin is correctly provisioned, the application Team Management workflow must allow that Admin to provision additional Admins.
+
+## 4.7 Live provisioning mode separation
+
+The existing Business Suite trusted posting mode remains:
+
+`KARAVALI_TRUSTED_POST_MODE=live_disabled`
+
+Do not enable financial posting to solve Admin provisioning.
+
+If the deployed server currently disables `POST /api/admin/users/provision` whenever financial trusted posting is disabled, separate the provisioning service's enablement from the financial posting service.
+
+Use a narrowly scoped, authenticated Admin provisioning boundary.
+
+It may use the existing Cloud Run runtime identity with least privilege once approved and configured.
+
+Do not:
+
+- Make provisioning public.
+- Add service-account JSON keys.
+- Use a client-side claim assignment.
+- Expose Admin credentials.
+- Enable general trusted financial commits.
+
+The provisioning feature must only manage identity and organisation membership.
+
+---
+
+# 5. WORKSTREAM B — SALESman APPROVAL AND TEAM MANAGEMENT
+
+Salesmen have a completely separate role and interface.
+
+The organisation should support AT LEAST TEN active Salesmen.
+
+Do not hard-code a maximum of 10.
+
+Support pagination, filtering and scalable team management for 10, 20, 50 or more Salesmen as the distributor grows.
+
+Display a useful team summary:
+
+- Total Salesmen.
+- Active Salesmen.
+- Pending approval.
+- Suspended.
+- Rejected or deactivated.
+- Assigned routes.
+- Assigned vans/warehouses.
+
+An optional capacity indicator may highlight the first ten Salesmen, but it must not block the eleventh.
+
+## 5.1 Salesman registration
+
+A person may register or be invited using the existing supported authentication method.
+
+Inspect the existing Firebase Auth signup workflow.
+
+Do not introduce a new login system.
+
+New Salesman onboarding must result in:
+
+```
+{
+  "role": "salesman",
+  "accountStatus": "pending_approval",
+  "active": false,
+  "organizationId": "org_karavali_default"
+}
+```
+
+Adapt exact fields to the existing schema if necessary.
+
+The important rule is:
+
+A newly registered Salesman is NOT operational until an Admin approves the account.
+
+An unapproved user must not:
+
+- Access assigned business data.
+- Create invoices.
+- Record collections.
+- Create shops.
+- Access other users' records.
+- Assign routes.
+- Allocate stock.
+- Access Admin screens.
+
+They may only access their own restricted onboarding status and any safe profile fields.
+
+Do not permit a client to assign itself:
+
+`role: admin`
+
+or:
+
+`active: true`
+
+## 5.2 Pending Salesman approval screen
+
+Create or improve a dedicated Team Management area for pending Salesmen.
+
+An Admin should see a clear pending approval count.
+
+Each application should contain appropriate information:
+
+- Salesman name.
+- Contact details.
+- Account identifier.
+- Registration date.
+- Current status.
+- Assigned organisation.
+- Any required onboarding information.
+
+Protect personal information and avoid exposing unnecessary documents.
+
+Admin actions:
+
+- Approve.
+- Reject.
+- View details.
+- Deactivate after approval.
+
+Do not let another Salesman see the organisation's pending application list.
+
+Any active Admin can approve a Salesman.
+
+There is no special first-Admin approval requirement.
+
+## 5.3 Approval workflow
+
+When Admin approves a Salesman:
+
+1. Verify the approving Admin token.
+2. Verify active Admin membership.
+3. Verify organisation ID.
+4. Confirm the target Firebase Auth user exists.
+5. Ensure the target account is not disabled.
+6. Ensure the target is not already an Admin.
+7. Assign the Salesman custom claim.
+8. Synchronise the user profile.
+9. Set account status to active.
+10. Set active true.
+11. Apply correct organisation ID.
+12. Record approver UID.
+13. Record server timestamp.
+14. Record an audit event.
+
+Expected claim:
+
+```
+{
+  "role": "salesman",
+  "organizationId": "org_karavali_default"
+}
+```
+
+The new Salesman must refresh the authentication token after approval.
+
+The app should provide a clear success state and a Refresh Permissions action when required.
+
+Rejecting an application must preserve a clear status and audit record.
+
+## 5.4 Route assignment before activation
+
+Admin should be able to assign:
+
+- One route.
+- Multiple routes if the existing architecture permits.
+- A van warehouse.
+- Appropriate operational responsibilities.
+
+The Salesman must only see assigned routes.
+
+Do not let an unassigned Salesman select arbitrary routes.
+
+The existing `salesmanUid` and `salesmanUids` support should remain consistent.
+
+Test both:
+
+- Single-Salesman routes.
+- Multiple-Salesman shared routes.
+
+The existing multi-Salesman route model must not be broken.
+
+Do not require the Salesman to invent a route.
+
+Admin is responsible for creating and managing routes.
+
+## 5.5 Salesman account status lifecycle
+
+Use a clear lifecycle:
+
+```
+REGISTERED
+   |
+   v
+PENDING APPROVAL
+   |
+   | Admin approves
+   v
+ACTIVE
+   |
+   | Admin suspends/deactivates
+   v
+SUSPENDED
+```
+
+Rejected applications must remain marked as rejected and must not receive operational permissions.
+
+A reapplication policy may allow an Admin to reconsider the same Auth account.
+
+Do not create duplicate Firebase Auth users for an existing registration.
+
+## 5.6 Admin-controlled team actions
+
+Every Admin can:
+
+- Approve new Salesmen.
+- Reject applications.
+- Edit Salesman operational profile.
+- Assign routes.
+- Reassign routes.
+- Allocate stock through the existing trusted workflow.
+- View Salesman performance.
+- Deactivate Salesmen.
+- Reactivate Salesmen.
+- Change permitted team details.
+
+All changes must be auditable.
+
+A Salesman cannot approve another Salesman.
+
+A Salesman cannot assign themselves a different role.
+
+---
+
+# 6. WORKSTREAM C — SEPARATE ADMIN AND SALESMAN INTERFACES
+
+This is a strict product requirement.
+
+Admin and Salesman should not simply see the same interface with different buttons.
+
+They are two distinct application experiences using the same Firebase project and shared organisation data.
+
+## 6.1 Admin experience
+
+Admin navigation should include the existing organisation management and Business Suite modules:
+
+- Dashboard.
+- Shops.
+- Routes.
+- Team.
+- Products.
+- Customers.
+- Suppliers.
+- Warehouses.
+- Stock.
+- Purchases.
+- Sales.
+- Payments.
+- Expenses.
+- Accounting.
+- Reports.
+- Business Analytics.
+- Settings.
+- System Diagnostics.
+
+All active Admins receive the same navigation and permissions.
+
+## 6.2 Salesman experience
+
+Salesman navigation must focus on daily field work:
+
+- My Dashboard.
+- Today's Route.
+- My Shops.
+- Add Shop.
+- Check-in / Check-out.
+- New Invoice.
+- My Sales.
+- My Stock.
+- Collections.
+- Returns.
+- Daily Summary.
+- Profile.
+
+Reuse the existing `SalesmanDistributorView.tsx` and field-operation components.
+
+Do not expose Admin Team Management or the entire Business Suite to Salesmen.
+
+## 6.3 Salesman capabilities
+
+Salesmen should be able to carry out substantial daily work independently.
+
+Implement and verify the existing functionality:
+
+### Routes and visits
+
+- View assigned routes.
+- View shops on assigned routes.
+- Navigate to a shop.
+- Check in.
+- Check out.
+- Record visits.
+- View visit history.
+
+### Shops
+
+- Add a new shop.
+- Save GPS coordinates.
+- Capture shop photo.
+- Enter owner name and phone optionally.
+- Select only an assigned route.
+- View permitted shop history.
+- Edit permitted shop details.
+
+### Sales
+
+- Create an invoice from own van stock.
+- Select products.
+- Enter quantity.
+- Apply permitted discount.
+- Calculate GST.
+- Generate invoice.
+- Print invoice.
+- Share invoice.
+- View own invoices.
+
+### Collections
+
+- Cash collection.
+- UPI collection.
+- Credit invoices.
+- Record payment against authorised invoices.
+- View own collection records.
+
+### Inventory
+
+- View own van stock.
+- Check available quantities.
+- Receive Admin-authorised stock allocations.
+- Record permitted stock movements.
+- Return unsold stock.
+- Submit reconciliation information.
+- View own inventory history.
+
+### Daily reporting
+
+- Today's billed sales.
+- Cash collected.
+- UPI collected.
+- Outstanding credit.
+- Shop visits.
+- Invoices.
+- Van stock.
+- Daily closeout.
+
+Use the existing business calculations.
+
+Do not duplicate GST, inventory valuation or transaction logic.
+
+Do not hard-code a new discount limit. Use the organisation's existing `maxSalesmanDiscountPct` policy.
+
+## 6.4 Salesman security
+
+A Salesman must not:
+
+- Create an Admin.
+- Approve another Salesman.
+- Change organisation ID.
+- Change another user's role.
+- See another Salesman's private inventory.
+- See another Salesman's invoices.
+- See company-wide supplier costs.
+- See purchase cost or MWA cost.
+- See COGS or gross margin.
+- Access general ledger.
+- Access unrestricted Business Suite reports.
+- Create stock allocations as an Admin.
+- Create routes.
+- Assign themselves to arbitrary routes.
+
+Server-side enforcement is mandatory.
+
+Hiding buttons is not a security control.
+
+---
+
+# 7. WORKSTREAM D — SHOPS ARE IMMEDIATELY ACTIVE
+
+This requirement must not be confused with Salesman account approval.
+
+**Admin approves the Salesman account. Admin does NOT approve the Salesman's individual shop additions.**
+
+Once the Salesman is an active approved member and has permission to use an assigned route, shop creation requires no approval.
+
+## 7.1 Admin shop creation
+
+Any active Admin can create a shop in any permitted route belonging to the organisation.
+
+The shop becomes active immediately.
+
+## 7.2 Salesman shop creation
+
+Any active approved Salesman can create a shop on their assigned route.
+
+Requirements:
+
+- Shop name required.
+- Valid GPS location required.
+- Valid assigned route required.
+- Organisation ID is derived from authenticated membership.
+- Creator UID is derived from verified authentication.
+- Creator role is recorded.
+- Creation timestamp uses server timestamp.
+- Status is immediately `active`.
+
+Expected behaviour:
+
+```
+{
+  "organizationId": "org_karavali_default",
+  "status": "active",
+  "createdByUid": "AUTHENTICATED_USER_UID",
+  "createdByRole": "salesman"
+}
+```
+
+Do not accept arbitrary organisation IDs from the client.
+
+Do not accept arbitrary creator UIDs.
+
+Do not create shops as pending.
+
+Do not bring back:
+
+- Pending shops tab.
+- Rejected shops tab.
+- Approve Shop.
+- Reject Shop.
+- Awaiting shop approval.
+- Submit shop for approval.
+
+Keep legacy shop visibility compatibility.
+
+An old shop with `pending_approval` should not silently disappear from existing organisation records while a separate, owner-reviewed data clean-up is pending.
+
+## 7.3 Duplicate detection
+
+Retain the existing nearby-shop duplicate warning.
+
+If another shop is nearby:
+
+- Show the existing shop details.
+- Show its map location.
+- Warn about a potential duplicate.
+- Allow the user to proceed when it is genuinely another business.
+
+Do not block legitimate shops purely because their names are similar.
+
+---
+
+# 8. WORKSTREAM E — GOOGLE MAPS NAVIGATION
+
+The in-app map must remain OpenStreetMap powered by MapLibre.
+
+Do not replace:
+
+- MapLibre GL JS.
+- OpenFreeMap.
+- Existing map styles.
+- GPS capture.
+- Existing Firestore coordinates.
+- Route display.
+- Shop markers.
+
+Google Maps is ONLY an external navigation destination.
+
+## 8.1 Navigation workflow
+
+1. Admin or Salesman opens a shop or route stop.
+2. The application reads its already saved coordinates.
+3. User taps `Navigate with Google Maps`.
+4. Browser opens Google Maps Directions.
+5. Google Maps uses the provided destination coordinate.
+6. Google Maps handles turn-by-turn navigation.
+
+No second geocoding process is necessary.
+
+## 8.2 Coordinate order
+
+The application may have:
+
+- `{ latitude, longitude }`
+- Firestore GeoPoint.
+- GeoJSON `[longitude, latitude]`.
+
+Google Maps Directions URLs require the destination as latitude,longitude.
+
+Implement one shared conversion utility.
+
+Example:
+
+```
+type Coordinates = {
+  latitude: number;
+  longitude: number;
+};
+
+export function buildGoogleMapsNavigationUrl(
+  destination: Coordinates,
+  travelMode: "driving" | "two-wheeler" | "walking" = "driving"
+): string {
+  const { latitude, longitude } = destination;
+
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    latitude < -90 ||
+    latitude > 90 ||
+    longitude < -180 ||
+    longitude > 180
+  ) {
+    throw new Error("INVALID_DESTINATION_COORDINATES");
+  }
+
+  const params = new URLSearchParams({
+    api: "1",
+    destination: `${latitude},${longitude}`,
+    travelmode: travelMode,
+    dir_action: "navigate"
+  });
+
+  return `https://www.google.com/maps/dir/?${params.toString()}`;
+}
+```
+
+Treat this as an implementation reference and adapt it to the actual project.
+
+Do not blindly paste it without understanding the existing coordinate schemas.
+
+GeoJSON order is:
+
+`[longitude, latitude]`
+
+Google Maps destination order is:
+
+`latitude,longitude`
+
+Do not change the stored coordinates.
+
+## 8.3 Google Maps features
+
+Add `Navigate with Google Maps` in:
+
+- Shop detail.
+- Shop directory.
+- Map popup.
+- Today's Route.
+- Route stop details.
+- Visit interface.
+
+Where useful, add a choice of:
+
+- Driving.
+- Two-wheeler.
+- Walking.
+
+Default to driving unless the user selects another mode or the existing Salesman settings define another sensible default.
+
+Support a one-tap launch.
+
+Do not require a Google API key.
+
+Do not integrate paid Google APIs.
+
+Do not calculate route ETAs inside Karavali Field.
+
+Do not claim to provide complete route optimisation.
+
+The application manages visit order; Google Maps navigates to the selected destination.
+
+## 8.4 Missing GPS
+
+If GPS is missing or invalid:
+
+- Disable the navigation button.
+- Show a clear location-unavailable message.
+- Offer to update the shop's GPS position, subject to role permissions.
+
+Do not silently navigate to 0,0.
+
+Do not silently substitute a text address if the user specifically requested coordinate-based navigation.
+
+Official references:
+
+[https://developers.google.com/maps/documentation/urls/get-started](https://developers.google.com/maps/documentation/urls/get-started)
+
+[https://developers.google.com/maps/documentation/urls/guide](https://developers.google.com/maps/documentation/urls/guide)
+
+Google Maps URLs require `api=1`, and do not require a Google Maps API key.
+
+---
+
+# 9. WORKSTREAM F — FIREBASE ROLE, CLAIM AND MEMBERSHIP CONSISTENCY
+
+The existing Phase 5.11 organisation logic must be preserved.
+
+Every user must have consistent authoritative identity information.
+
+For an active Admin:
+
+- Firebase Auth custom claim `role: admin`.
+- Matching `organizationId`.
+- Active `admins/{uid}`.
+- Active `users/{uid}`.
+
+For an active Salesman:
+
+- Firebase Auth custom claim `role: salesman`.
+- Matching `organizationId`.
+- Active `users/{uid}`.
+- Approved/active Salesman account status.
+- Correct assigned route and warehouse scope.
+
+Do not treat a local role dropdown or browser-stored value as authoritative.
+
+After claim changes:
+
+```
+await currentUser.getIdToken(true);
+```
+
+Reload the authoritative role and profile.
+
+The backend must independently verify the ID token and authorisation.
+
+Firebase official documentation:
+
+[https://firebase.google.com/docs/auth/admin/custom-claims](https://firebase.google.com/docs/auth/admin/custom-claims)
+
+Preserve custom claims when modifying roles.
+
+Revoke refresh tokens on security-sensitive revocation where appropriate.
+
+---
+
+# 10. WORKSTREAM G — FIRESTORE RULES AND ORGANISATION ISOLATION
+
+Review the existing Phase 5.11 rules before modifying anything.
+
+The last reported baseline:
+
+- 28 Firestore collections.
+- 22 composite indexes.
+- Organisation ID: `org_karavali_default`.
+- 10 server-only financial/audit/system collections.
+- Financial direct client writes denied.
+
+Keep the 22-index configuration as the baseline.
+
+Do not reintroduce the six removed single-field + `__name__` definitions without concrete query evidence.
+
+Do not remove useful indexes merely to keep the count at 22.
+
+Audit every actual query against the relevant automatic or composite index.
+
+Implement and test these rules:
+
+### Admin
+
+- Active Admin reads all appropriate documents in own organisation.
+- Admin can manage permitted shared master data.
+- Admin can manage team.
+- Admin can approve Salesmen.
+- Admin can provision another Admin only through secure server-side flow.
+- Admin can manage all organisation shops and routes.
+- Admin can see records created by other Admins.
+- Admin can see records created by Salesmen.
+
+### Salesman
+
+- Only active approved Salesmen are authorised.
+- Read access is restricted to the organisation and assigned routes.
+- Shop creation is permitted within assigned routes.
+- New shops must start active.
+- No self-promotion.
+- No direct financial ledger writes.
+- No cross-Salesman stock or invoice access.
+
+### Pending Salesman
+
+- Own onboarding status only.
+- No operational business data.
+- No route/shop creation.
+- No financial action.
+- No team access.
+
+### Other organisation
+
+- Completely denied from another organisation's private records.
+
+Keep direct client write denials for:
+
+- payments
+- expenses
+- cashBankTransfers
+- stockMovements
+- stockBalances
+- journalEntries
+- documentSequences
+- idempotencyKeys
+- businessAuditLogs
+- migrationManifests
+
+Keep draft-only restrictions on financial document collections.
+
+The server Admin SDK bypasses Firestore Security Rules. All Admin provisioning, Salesman read APIs and trusted posting services must enforce their own identity, organisation and role boundaries.
+
+---
+
+# 11. WORKSTREAM H — TEAM MANAGEMENT UI
+
+Build or complete a clear Team Management experience.
+
+It should make the distinction between Admins and Salesmen obvious.
+
+## 11.1 Team overview
+
+Show:
+
+- Total Admins.
+- Active Admins.
+- Total Salesmen.
+- Active Salesmen.
+- Pending Salesman approvals.
+- Suspended Salesmen.
+- Rejected applications.
+- Unassigned Salesmen.
+- Route allocation summary.
+- Warehouse allocation summary.
+
+Support 10 or more active Salesmen without layout or pagination issues.
+
+## 11.2 Admin management
+
+Display a separate Admin list.
+
+Each Admin row should show:
+
+- Name.
+- Profile photo, if available.
+- Email or permitted identifier.
+- Account status.
+- Organisation.
+- Date added.
+- Last available sign-in data if already available.
+
+Actions for an authorised Admin:
+
+- Add Admin.
+- View Admin.
+- Revoke Admin access.
+- Activate/deactivate an eligible Admin.
+
+Do not display a first-Admin superiority badge.
+
+All Admins are equal.
+
+## 11.3 Salesman management
+
+Display separate tabs or filters:
+
+- Active.
+- Pending Approval.
+- Inactive/Suspended.
+- Rejected.
+
+Each Salesman should have:
+
+- Name.
+- Profile photo, if available.
+- Phone number.
+- Account identifier.
+- Assigned routes.
+- Assigned warehouse.
+- Approval status.
+- Creation date.
+
+Actions:
+
+- Approve.
+- Reject.
+- Edit permitted profile.
+- Assign routes.
+- Reassign routes.
+- Assign van warehouse.
+- Deactivate.
+- Reactivate.
+- View sales and daily performance.
+
+Keep personal data protected.
+
+## 11.4 Confirmation flows
+
+Before promoting someone to Admin, clearly display the exact target user and explain that they will receive full organisation administrative access.
+
+Before approving a Salesman, clearly display the target identity and route assignment.
+
+Never execute an important role transition through a one-click accidental tap without an appropriate confirmation.
+
+Every action must be recorded in the audit log.
+
+---
+
+# 12. WORKSTREAM I — OFFLINE, SYNCHRONISATION AND CROSS-DEVICE BEHAVIOUR
+
+The existing offline queue v2 must remain intact.
+
+Verify:
+
+- New shop creation queues correctly where offline workflow permits.
+- Offline actions retain actor UID and organisation ID.
+- On reconnect, queued actions are revalidated.
+- Duplicate replay does not create duplicate shops.
+- Rejected queue operations show useful errors.
+- A Salesman cannot sync a forged route assignment.
+- Data from a different Admin appears through real shared Firestore reads.
+
+Do not use localStorage as the production data-sharing mechanism.
+
+Do not silently fall back to Preview data after a Firestore failure.
+
+Clearly display Preview versus Firebase mode.
+
+Both Admins must see the same server-backed records when connected to the same organisation.
+
+---
+
+# 13. WORKSTREAM J — COMPLETE LIVE DATA ACCESS AND DEPLOYMENT READINESS
+
+Phase 5.11 recorded the following uncompleted work:
+
+- JDK 25+ Firestore Emulator CI verification.
+- Live inventory of `karavali-feild` and `karavali-feild-route`.
+- Verified production backup.
+- Organisation backfill, where necessary.
+- Admin provisioning.
+- Rules deployment.
+- Index deployment.
+- Application republish.
+- Real Admin A/Admin B/Salesman device testing.
+
+Do not ignore these items.
+
+Recheck the environment.
+
+If available, run the complete eight-step Emulator suite on JDK 25+.
+
+Use the existing tools:
+
+- `scripts/inventory-live-projects.mjs`
+- `scripts/migrate-org-production.mjs`
+- `scripts/provision-live-admins.mjs`
+- Existing CI workflow.
+
+### Production data
+
+Identify which project contains the real shop, route, user and business data.
+
+Never automatically migrate all untagged documents.
+
+Use the existing five-category document classification.
+
+Create and review a production backup before an approved migration.
+
+Do not copy Auth UIDs blindly between projects.
+
+### Admin provisioning
+
+Provision the intended Admins in `karavali-feild-route`.
+
+Use the actual Firebase Auth UIDs from that project.
+
+Do not invent account emails or UIDs.
+
+### Rules and indexes
+
+Deploy indexes first, wait for all required indexes to be READY, then deploy rules.
+
+Use exact project-specific Firebase CLI commands.
+
+Never execute bare `firebase deploy`.
+
+Require owner approval.
+
+### Live tests
+
+After approved deployment:
+
+- Publish the updated web app.
+- Sign in as Admin A.
+- Sign in as Admin B on a separate device.
+- Sign in as an approved Salesman on a third device.
+- Confirm server-sourced shared data.
+- Test bidirectional Admin visibility.
+- Test Salesman assignment restrictions.
+- Test instant active shop creation.
+
+If credentials or deployment permissions are not available, complete all safe code work and prepare the exact manual instructions.
+
+Do not claim the live system works without direct evidence.
+
+---
+
+# 14. WORKSTREAM K — FINANCIAL POSTING SAFETY
+
+Equal Admin permissions must not bypass the trusted transaction boundary.
+
+Keep:
+
+```
+KARAVALI_TRUSTED_POST_MODE=live_disabled
+```
+
+until a separate approved production financial release.
+
+Both Admins should have the same Business Suite navigation and organisation data permissions.
+
+When live financial posting remains disabled:
+
+- Both Admins see the same unavailable state.
+- No invoice commit is falsely shown as successful.
+- No purchase posting is falsely shown as successful.
+- No payment is silently written from the browser.
+- No stock movement is fabricated.
+- No general ledger write bypass is introduced.
+
+The ten server-only financial/audit/system collection rules must remain locked against direct client writes.
+
+Do not use the Admin role as permission to bypass these controls.
+
+---
+
+# 15. WORKSTREAM L — COMPREHENSIVE TESTING
+
+Use real tests, not only visual checks.
+
+## 15.1 Unit tests
+
+Test:
+
+- Role resolution.
+- Admin parity.
+- Pending Salesman access.
+- Salesman approval.
+- Admin promotion.
+- Admin demotion.
+- Last Admin protection.
+- Token refresh state.
+- Organisation isolation.
+- Salesman route restrictions.
+- Team pagination.
+- Capacity for 10+ Salesmen.
+- Shop creation without approval.
+- Coordinate conversion.
+- Google Maps URL generation.
+- Invalid GPS handling.
+- Secret sanitisation.
+
+## 15.2 Auth Emulator
+
+Create synthetic:
+
+- Admin A.
+- Admin B.
+- Salesman A.
+- Salesman B.
+- Pending Salesman.
+- Rejected Salesman.
+- Inactive Salesman.
+- User in another organisation.
+
+Verify claims and token refresh behaviour.
+
+## 15.3 Firestore Emulator
+
+Run the complete Rules test suite on JDK 25+.
+
+Test:
+
+- Shared Admin reads.
+- Shared Admin edits.
+- Admin promotion.
+- Admin revocation.
+- Salesman approval.
+- Pending Salesman denial.
+- Salesman route assignment.
+- Active shop creation.
+- Cross-organisation denial.
+- Direct financial ledger write denial.
+- Organisation query requirements.
+
+## 15.4 Multi-Admin E2E
+
+Admin A:
+
+1. Signs in.
+2. Creates a shop.
+3. Creates a route.
+4. Creates a product.
+5. Opens Team Management.
+
+Admin B:
+
+1. Signs in separately.
+2. Sees the shop created by Admin A.
+3. Sees the route created by Admin A.
+4. Sees the product created by Admin A.
+5. Edits the shop.
+6. Admin A sees the edit.
+7. Promotes an eligible user to Admin.
+
+Admin A must see the newly promoted user's Admin state after token refresh.
+
+## 15.5 Salesman E2E
+
+1. New Salesman registers.
+2. Account appears in Pending Approval.
+3. Salesman cannot access operational screens yet.
+4. Admin approves the Salesman.
+5. Admin assigns route and van warehouse.
+6. Salesman refreshes permissions.
+7. Salesman sees the separate Salesman dashboard.
+8. Salesman sees assigned route only.
+9. Salesman creates a new shop.
+10. Shop is immediately active.
+11. Both Admins see that shop.
+12. Salesman records a visit.
+13. Salesman creates an invoice using authorised van stock where the trusted financial endpoint is available.
+14. Salesman records collections through the approved transaction workflow.
+15. Salesman can see own daily summary.
+
+Where the live posting service remains disabled, clearly test and report the expected fail-closed state rather than pretending the posting succeeded.
+
+## 15.6 Google Maps testing
+
+Test:
+
+- Valid Firestore GeoPoint.
+- Valid GeoJSON coordinate.
+- Separate latitude/longitude properties.
+- Correct Google Maps destination order.
+- Driving.
+- Two-wheeler.
+- Walking.
+- Missing coordinate.
+- Invalid coordinate.
+- Mobile opening.
+- Desktop browser opening.
+- Android installed PWA.
+- iOS Safari, where available.
+
+Do not introduce external API costs.
+
+## 15.7 Browser E2E
+
+Run existing Playwright tests.
+
+Add coverage for:
+
+- Admin A.
+- Admin B.
+- Pending Salesman.
+- Approved Salesman.
+- Rejected Salesman.
+- Mobile Salesman interface.
+- Admin Team Management.
+- Shop creation.
+- Google Maps navigation.
+- Role transition.
+- Permission refresh.
+- Offline/reconnect.
+- Shared data synchronisation.
+- 503 trusted posting.
+
+Use separate browser contexts.
+
+Do not reuse localStorage or IndexedDB between independent user tests.
+
+---
+
+# 16. WORKSTREAM M — UI DESIGN AND TRANSLATIONS
+
+Maintain the existing Karavali Field visual identity.
+
+Team Management should be easy to understand.
+
+Use clear distinctions:
+
+Admin:
+
+- Full organisation access.
+- Full team management.
+- Equal privileges.
+
+Salesman:
+
+- Pending approval or active.
+- Assigned routes.
+- Own van inventory.
+- Own operational tasks.
+
+Shop:
+
+- Active immediately after successful creation.
+- No pending approval state.
+
+Do not clutter the interface with unnecessary role hierarchies.
+
+Add translations in:
+
+- English.
+- Kannada.
+- Hindi.
+
+Translate all newly introduced labels, confirmation messages, errors and status indicators.
+
+Maintain the existing mobile-first design.
+
+Test at 390×844 and common desktop sizes.
+
+---
+
+# 17. DOCUMENTATION
+
+Create:
+
+`docs/architecture/ROLE_AND_PERMISSION_MODEL.md`
+
+Explain:
+
+- One organisation.
+- Multiple equal Admins.
+- Admin permissions.
+- Salesman permissions.
+- Pending Salesman lifecycle.
+- Admin provisioning.
+- Salesman approval.
+- Organisation-wide data sharing.
+- Firestore rules.
+- Custom claims.
+- Cross-organisation isolation.
+- Financial server boundaries.
+
+Create:
+
+`docs/operations/TEAM_ONBOARDING_AND_ADMIN_MANAGEMENT.md`
+
+Explain:
+
+- Initial Admin bootstrap.
+- Adding another Admin.
+- Approving a Salesman.
+- Assigning routes.
+- Assigning warehouse.
+- Token refresh.
+- Revoking permissions.
+- Last Admin protection.
+- Common onboarding failures.
+
+Create:
+
+`docs/architecture/GOOGLE_MAPS_NAVIGATION.md`
+
+Explain:
+
+- OpenStreetMap remains the in-app map.
+- Google Maps external navigation.
+- Coordinate order.
+- GPS storage.
+- Navigation URLs.
+- Missing GPS behaviour.
+- Platform compatibility.
+- No Google Maps API key or paid Maps service.
+
+Update README with the final role model and map behaviour.
+
+Do not expose sensitive account information or credentials in documentation.
+
+---
+
+# 18. GITHUB AND RELEASE MANAGEMENT
+
+Inspect actual Git availability.
+
+If the workspace has an intended Git remote:
+
+- Inspect branch.
+- Inspect status.
+- Check remote.
+- Review modified files.
+- Run secret scans.
+- Run all appropriate tests.
+- Commit meaningful Phase 5.12 changes.
+- Push to the intended branch.
+- Confirm CI passed.
+
+Do not force-push.
+
+Do not change repository visibility.
+
+Do not overwrite history.
+
+If Git is unavailable, report the precise blocker.
+
+Never claim a GitHub push succeeded without verifying the actual remote branch.
+
+---
+
+# 19. PHASE 5.12 ACCEPTANCE CRITERIA
+
+| Requirement           | Expected result                              |
+| --------------------- | -------------------------------------------- |
+| Organisation          | One shared organisation                      |
+| Admin count           | Multiple, supporting growth                  |
+| Admin parity          | Equal permissions for all active Admins      |
+| Admin data            | Shared across all Admin accounts             |
+| Admin UI              | Identical navigation and capabilities        |
+| Admin provisioning    | Secure server-side workflow                  |
+| Salesman capacity     | At least 10, no fixed cap of 10              |
+| Salesman registration | Pending until Admin approval                 |
+| Salesman approval     | Any active Admin can approve                 |
+| Salesman interface    | Separate field-operations interface          |
+| Salesman routes       | Assigned routes only                         |
+| Salesman stock        | Own authorised van inventory                 |
+| Salesman sales        | Existing authorised sales workflows          |
+| Shop creation         | Admin and approved Salesman                  |
+| Shop approval         | No approval required                         |
+| Shop status           | Active immediately                           |
+| OSM map               | Preserved                                    |
+| Google Maps           | External coordinate-based navigation         |
+| Coordinate integrity  | No changed stored GPS                        |
+| Financial security    | Trusted posting remains disabled             |
+| Firestore security    | Organisation and role restrictions preserved |
+| Auth                  | Correct claims and token refresh             |
+| Cross-device sync     | Actual Firestore server records              |
+| Emulator tests        | Actual Firestore Emulator certification      |
+| Browser tests         | Playwright passes                            |
+| Documentation         | Complete                                     |
+| GitHub                | Verified push or exact blocker               |
+
+---
+
+# 20. FINAL PHASE 5.12 REPORT
+
+Create:
+
+`PHASE_5_12_FINAL_REPORT.md`
+
+Include:
+
+1. Executive verdict.
+2. Organisation model.
+3. Admin role design.
+4. Admin UI parity.
+5. Admin provisioning.
+6. Admin approval/revocation results.
+7. Salesman registration workflow.
+8. Pending approval workflow.
+9. Ten-plus Salesman capacity verification.
+10. Route assignment.
+11. Salesman interface.
+12. Shop creation and instant activation.
+13. Google Maps navigation.
+14. Coordinate integrity.
+15. Firestore security changes.
+16. Real Auth Emulator results.
+17. Real Firestore Emulator results.
+18. Playwright results.
+19. Live data and deployment status.
+20. Financial posting safety status.
+21. Files created and modified.
+22. GitHub and CI details.
+23. Outstanding blockers.
+
+Final verdict:
+
+- `PHASE 5.12 COMPLETE`
+- `PHASE 5.12 PARTIALLY COMPLETE`
+- `PHASE 5.12 BLOCKED`
+
+Report separately:
+
+`MULTI-ADMIN EQUAL PERMISSIONS: VERIFIED / NOT VERIFIED`
+
+`SALESMAN ADMIN-APPROVAL WORKFLOW: VERIFIED / NOT VERIFIED`
+
+`SALESMAN 10+ CAPACITY: VERIFIED / NOT VERIFIED`
+
+`GOOGLE MAPS NAVIGATION: VERIFIED / NOT VERIFIED`
+
+`INSTANT ACTIVE SHOP CREATION: VERIFIED / NOT VERIFIED`
+
+`MULTI-DEVICE LIVE SYNCHRONISATION: VERIFIED / NOT VERIFIED`
+
+`PRODUCTION BUSINESS SUITE FINANCIAL POSTING: DISABLED`
+
+---
+
+# FINAL EXECUTION INSTRUCTION
+
+Start with an audit of the existing Phase 5.11 code.
+
+Do not rewrite the application.
+
+Implement the following business structure exactly:
+
+**MULTIPLE ADMINS**
+
+- Same organisation.
+- Equal privileges.
+- Same shared database.
+- Full organisation visibility.
+- Full Admin functionality.
+- Can manage other Admins and Salesmen.
+
+**SALESMEN**
+
+- Separate role.
+- Separate interface.
+- Admin-approved accounts.
+- At least 10 supported, scalable beyond 10.
+- Assigned route restrictions.
+- Own operational stock and sales.
+- Full authorised field-sales workflow.
+- Cannot grant themselves privileges.
+
+**SHOPS**
+
+- Admin can create.
+- Approved Salesman can create.
+- Salesman must use an assigned route.
+- No approval process for shops.
+- Every successful new shop is active immediately.
+
+**MAPS**
+
+- OpenStreetMap remains in-app.
+- Existing GPS coordinates are preserved.
+- Google Maps opens for navigation.
+- Correct coordinate order.
+- No paid Google Maps APIs.
+
+Do not weaken security to make functionality appear to work.
+
+Do not make the original Admin the permanent owner of all permissions.
+
+Do not make a Salesman an Admin.
+
+Do not introduce shop approval again.
+
+Do not enable live financial posting to bypass unfinished infrastructure.
+
+Implement, test, document and verify every requirement. Be explicit about what passed, what remains blocked and what requires owner-authorised production execution.
+
+## **The intended final structure**
+
+## **Karavali Field**
+
+One organisation · One shared database
+
+**Admin team**
+
+Admin 1
+
+Full access
+
+Admin 2
+
+Full access
+
+Admin 3+
+
+Full access
+
+All Admins share organisation data and administrative permissions.
+
+**Salesman team**
+
+Salesman 1–10+
+
+Admin approved
+
+Separate interface, assigned routes, own van stock, shop visits, sales and collections.
+
+**Shop policy**
+
+Admin creates shop
+
+Active immediately
+
+Approved Salesman creates shop
+
+Active immediately
+
+No shop approval queue.
+
+**Navigation**
+
+OpenStreetMap inside Karavali Field → Google Maps for turn-by-turn navigation.
+
+One technical distinction to retain: Firebase custom claims must be set on the server and the user's ID token refreshed; Firestore queries must also satisfy security-rule constraints because rules are not filters. These are essential to making the two-Admin model actually work, not just look correct in the interface.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://firebase.google.com\&sz=32)
+
+firebase.google.com+3
+
+
+
+The prompt is designed to keep the existing Phase 5.11 work and its 139-test baseline rather than starting the application again from scratch.&#x20;
+
+Pasted markdown (2)(20261231-095538).md
